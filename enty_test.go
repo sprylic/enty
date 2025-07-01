@@ -1,6 +1,7 @@
 package enty
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"testing"
@@ -286,6 +287,64 @@ func TestRowIter_MultiJoin(t *testing.T) {
 		users[1].Address.Zip != "67890" || users[1].Address.City != "Shelbyville" ||
 		users[1].Address.State.ID.Int64 != 200 || users[1].Address.State.Name != "NY" {
 		t.Errorf("unexpected user[1]: %+v", users[1])
+	}
+}
+
+func TestFillCtx_DebugInfo(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	ctx := WithDebug(context.Background())
+	// Add a column that does not map to any struct field
+	rows, err := db.Query(`SELECT id as user_id, name as user_name, 123 as extra_column FROM users WHERE id = 10`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+	_, err = FillCtx[User](ctx, rows)
+	if err != nil {
+		t.Fatalf("FillCtx failed: %v", err)
+	}
+	debug := DebugFromContext(ctx)
+	if debug == nil {
+		t.Fatal("expected debug info, got nil")
+	}
+	if len(debug.UnmappedColumns) == 0 || debug.UnmappedColumns[0] != "extra_column" {
+		t.Errorf("expected unmapped column 'extra_column', got %v", debug.UnmappedColumns)
+	}
+	if len(debug.UnusedStructTags) != 0 {
+		t.Errorf("expected no unused struct tags, got %v", debug.UnusedStructTags)
+	}
+}
+
+func TestFillDeepCtx_DebugInfo_UnusedTag(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	ctx := WithDebug(context.Background())
+	// Query missing a struct tag (e.g., omit address_zip)
+	rows, err := db.Query(`
+		SELECT u.id as user_id, u.name as user_name, a.id as address_id, a.street as address_street, a.city as address_City
+		FROM users u
+		JOIN addresses a ON u.address_id = a.id
+		WHERE u.id = 10
+	`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+	_, err = FillDeepCtx[User](ctx, rows)
+	if err != nil {
+		t.Fatalf("FillDeepCtx failed: %v", err)
+	}
+	debug := DebugFromContext(ctx)
+	if debug == nil {
+		t.Fatal("expected debug info, got nil")
+	}
+	found := false
+	for _, tag := range debug.UnusedStructTags {
+		if tag == "address_zip" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected unused struct tag 'address_zip', got %v", debug.UnusedStructTags)
 	}
 }
 

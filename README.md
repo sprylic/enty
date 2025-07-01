@@ -136,5 +136,36 @@ if err := iter.Err(); err != nil {
 ## Supported Databases
 - Any database supported by Go's `database/sql` (e.g., PostgreSQL, MySQL, SQLite, etc.)
 
+## Debugging and Diagnostics
+
+enty provides two ways to get diagnostics about mapping operations (such as unmapped columns or unused struct tags):
+
+### Global Debug Info (Simple, Not Concurrency-Safe)
+
+Enable debug info globally:
+
+```go
+enty.SetDebug(true)
+users, err := enty.Fill[User](rows)
+debug := enty.GetDebug()
+fmt.Println("Unmapped columns:", debug.UnmappedColumns)
+fmt.Println("Unused struct tags:", debug.UnusedStructTags)
+```
+
+### Context-Based Debug Info (Recommended for Concurrency)
+
+Enable debug info for a specific context/goroutine:
+
+```go
+ctx := enty.WithDebug(context.Background())
+users, err := enty.FillCtx[User](ctx, rows)
+debug := enty.DebugFromContext(ctx)
+fmt.Println("Unmapped columns:", debug.UnmappedColumns)
+fmt.Println("Unused struct tags:", debug.UnusedStructTags)
+```
+
+- Use the context-based approach in concurrent/server code.
+- Use the global approach for quick scripts or debugging in single-threaded code.
+
 ## License
 MIT 

@@ -1,6 +1,7 @@
 package enty
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,9 +14,58 @@ import (
 var fieldMapCache sync.Map // map[string][][]int
 var dummy interface{}      // single dummy for unmatched columns
 
+// DebugInfo holds diagnostics about the last mapping operation.
+type DebugInfo struct {
+	UnmappedColumns  []string
+	UnusedStructTags []string
+	StructType       string
+}
+
+var (
+	debugEnabled bool
+	debugInfo    DebugInfo
+	debugMu      sync.Mutex
+)
+
+// SetDebug enables or disables debug info collection.
+func SetDebug(enabled bool) {
+	debugMu.Lock()
+	defer debugMu.Unlock()
+	debugEnabled = enabled
+	if !enabled {
+		debugInfo = DebugInfo{} // clear
+	}
+}
+
+// GetDebug returns the last debug info (does not clear it).
+func GetDebug() DebugInfo {
+	debugMu.Lock()
+	defer debugMu.Unlock()
+	return debugInfo
+}
+
 // cacheKey returns a unique key for the struct type, columns, and deep flag.
 func cacheKey(typ reflect.Type, columns []string, deep bool) string {
 	return fmt.Sprintf("%s|%v|%v", typ.PkgPath()+"."+typ.Name(), columns, deep)
+}
+
+// Context key for debug info
+type debugKeyType struct{}
+
+var debugKey debugKeyType
+
+// WithDebug returns a new context with debug info enabled.
+func WithDebug(ctx context.Context) context.Context {
+	return context.WithValue(ctx, debugKey, &DebugInfo{})
+}
+
+// DebugFromContext retrieves the debug info from the context, if present.
+func DebugFromContext(ctx context.Context) *DebugInfo {
+	v := ctx.Value(debugKey)
+	if v == nil {
+		return nil
+	}
+	return v.(*DebugInfo)
 }
 
 // Fill maps all rows to a slice of T using struct tags for mapping.
@@ -26,6 +76,16 @@ func Fill[T any](rows *sql.Rows) ([]T, error) {
 // FillDeep maps all rows to a slice of T using struct tags and join tags for nested mapping.
 func FillDeep[T any](rows *sql.Rows) ([]T, error) {
 	return fillAllInternal[T](rows, true)
+}
+
+// FillCtx maps all rows to a slice of T using struct tags for mapping, with context for debug info.
+func FillCtx[T any](ctx context.Context, rows *sql.Rows) ([]T, error) {
+	return fillAllInternalCtx[T](ctx, rows, false)
+}
+
+// FillDeepCtx maps all rows to a slice of T using struct tags and join tags for nested mapping, with context for debug info.
+func FillDeepCtx[T any](ctx context.Context, rows *sql.Rows) ([]T, error) {
+	return fillAllInternalCtx[T](ctx, rows, true)
 }
 
 // fillInternal is the core implementation for Fill and FillDeep.
@@ -190,9 +250,10 @@ func mapFields(structVal reflect.Value, columns []string, deep bool) ([]interfac
 	key := cacheKey(typ, columns, deep)
 	cached, ok := fieldMapCache.Load(key)
 	var indexPaths [][]int
+	var fieldIndexMap map[string][]int
 	if !ok {
 		// Build the index paths for each column
-		fieldIndexMap := getFieldIndexMap(structVal, deep, "")
+		fieldIndexMap = getFieldIndexMap(structVal, deep, "")
 		indexPaths = make([][]int, len(columns))
 		for i, col := range columns {
 			if path, ok := fieldIndexMap[col]; ok {
@@ -204,16 +265,65 @@ func mapFields(structVal reflect.Value, columns []string, deep bool) ([]interfac
 		fieldMapCache.Store(key, indexPaths)
 	} else {
 		indexPaths = cached.([][]int)
+		if debugEnabled {
+			fieldIndexMap = getFieldIndexMap(structVal, deep, "")
+		}
 	}
 	ptrs := make([]interface{}, len(columns))
+	usedFields := make(map[string]bool)
 	for i, path := range indexPaths {
 		if path != nil {
 			ptrs[i] = getFieldAddr(structVal, path)
+			if debugEnabled {
+				for k, v := range fieldIndexMap {
+					if reflect.DeepEqual(v, path) {
+						usedFields[k] = true
+					}
+				}
+			}
 		} else {
 			ptrs[i] = &dummy
 		}
 	}
+	if debugEnabled {
+		debugMu.Lock()
+		defer debugMu.Unlock()
+		unmapped := make([]string, 0)
+		for i, path := range indexPaths {
+			if path == nil {
+				unmapped = append(unmapped, columns[i])
+			}
+		}
+		unused := make([]string, 0)
+		for k, v := range fieldIndexMap {
+			// Exclude parent struct fields with a join tag (non-leaf fields)
+			if !usedFields[k] && !isJoinField(structVal, v) {
+				unused = append(unused, k)
+			}
+		}
+		debugInfo = DebugInfo{
+			UnmappedColumns:  unmapped,
+			UnusedStructTags: unused,
+			StructType:       typ.String(),
+		}
+	}
 	return ptrs, nil
+}
+
+// isJoinField returns true if the field at the given index path has a 'join' tag (i.e., is a parent for nested struct mapping).
+func isJoinField(val reflect.Value, indexPath []int) bool {
+	if len(indexPath) != 1 {
+		return false
+	}
+	t := val.Type()
+	if t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	if indexPath[0] < 0 || indexPath[0] >= t.NumField() {
+		return false
+	}
+	field := t.Field(indexPath[0])
+	return field.Tag.Get("join") != ""
 }
 
 // MappingConfig defines how columns map to nested structs for advanced mapping.
@@ -309,4 +419,90 @@ func (it *RowIter[T]) Value() T {
 // Err returns the first error encountered by the iterator.
 func (it *RowIter[T]) Err() error {
 	return it.err
+}
+
+// fillAllInternalCtx is like fillAllInternal but supports context-based debug info.
+func fillAllInternalCtx[T any](ctx context.Context, rows *sql.Rows, deep bool) ([]T, error) {
+	if rows == nil {
+		return nil, errors.New("rows is nil")
+	}
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+
+	var results []T
+	for rows.Next() {
+		var t T
+		structVal := reflect.ValueOf(&t).Elem()
+		fieldPtrs, unmapped, unused, err := mapFieldsCtx(ctx, structVal, columns, deep)
+		if err != nil {
+			return nil, err
+		}
+		if err := rows.Scan(fieldPtrs...); err != nil {
+			return nil, err
+		}
+		results = append(results, t)
+		// Only set debug info for the first row (structure is the same for all rows)
+		if debug := DebugFromContext(ctx); debug != nil && len(results) == 1 {
+			debug.UnmappedColumns = unmapped
+			debug.UnusedStructTags = unused
+			debug.StructType = structVal.Type().String()
+		}
+	}
+	return results, rows.Err()
+}
+
+// mapFieldsCtx is like mapFields but also returns unmapped columns and unused struct tags for context-based debug info.
+func mapFieldsCtx(ctx context.Context, structVal reflect.Value, columns []string, deep bool) ([]interface{}, []string, []string, error) {
+	typ := structVal.Type()
+	key := cacheKey(typ, columns, deep)
+	cached, ok := fieldMapCache.Load(key)
+	var indexPaths [][]int
+	var fieldIndexMap map[string][]int
+	if !ok {
+		fieldIndexMap = getFieldIndexMap(structVal, deep, "")
+		indexPaths = make([][]int, len(columns))
+		for i, col := range columns {
+			if path, ok := fieldIndexMap[col]; ok {
+				indexPaths[i] = path
+			} else {
+				indexPaths[i] = nil
+			}
+		}
+		fieldMapCache.Store(key, indexPaths)
+	} else {
+		indexPaths = cached.([][]int)
+		fieldIndexMap = getFieldIndexMap(structVal, deep, "")
+	}
+	ptrs := make([]interface{}, len(columns))
+	usedFields := make(map[string]bool)
+	for i, path := range indexPaths {
+		if path != nil {
+			ptrs[i] = getFieldAddr(structVal, path)
+			for k, v := range fieldIndexMap {
+				if reflect.DeepEqual(v, path) {
+					usedFields[k] = true
+				}
+			}
+		} else {
+			ptrs[i] = &dummy
+		}
+	}
+	unmapped := make([]string, 0)
+	for i, path := range indexPaths {
+		if path == nil {
+			unmapped = append(unmapped, columns[i])
+		}
+	}
+	unused := make([]string, 0)
+	for k, v := range fieldIndexMap {
+		// Exclude parent struct fields with a join tag (non-leaf fields)
+		if !usedFields[k] && !isJoinField(structVal, v) {
+			unused = append(unused, k)
+		}
+	}
+	return ptrs, unmapped, unused, nil
 }
