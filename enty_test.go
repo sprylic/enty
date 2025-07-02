@@ -28,6 +28,36 @@ type User struct {
 	Address Address       `join:"address"`
 }
 
+type CustomInt struct {
+	Value  int64
+	Called bool
+}
+
+func (c *CustomInt) ScanFromDB(val interface{}) error {
+	c.Called = true
+	if v, ok := val.(int64); ok {
+		c.Value = v * 2 // for test, double the value
+		return nil
+	}
+	return fmt.Errorf("not int64: %T", val)
+}
+
+type CustomUser struct {
+	ID   CustomInt `db:"user_id"`
+	Name string    `db:"user_name"`
+}
+
+type CustomAddress struct {
+	ID     CustomInt `db:"id" jcol:"address_id"`
+	Street string    `db:"street" jcol:"address_street"`
+}
+
+type CustomUserWithNested struct {
+	ID      CustomInt     `db:"user_id"`
+	Name    string        `db:"user_name"`
+	Address CustomAddress `join:"address"`
+}
+
 func setupTestDB(t *testing.T) *sql.DB {
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
@@ -345,6 +375,91 @@ func TestFillDeepCtx_DebugInfo_UnusedTag(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected unused struct tag 'address_zip', got %v", debug.UnusedStructTags)
+	}
+}
+
+func TestFill_CustomScanFromDB(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users WHERE id = 10`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+	users, err := Fill[CustomUser](rows)
+	if err != nil {
+		t.Fatalf("Fill failed: %v", err)
+	}
+	if len(users) != 1 {
+		t.Fatalf("expected 1 user, got %d", len(users))
+	}
+	if !users[0].ID.Called {
+		t.Errorf("ScanFromDB was not called")
+	}
+	if users[0].ID.Value != 20 { // original id=10, doubled
+		t.Errorf("expected Value=20, got %d", users[0].ID.Value)
+	}
+}
+
+func TestFillCtx_CustomScanFromDB(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	ctx := WithDebug(context.Background())
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users WHERE id = 10`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+	users, err := FillCtx[CustomUser](ctx, rows)
+	if err != nil {
+		t.Fatalf("FillCtx failed: %v", err)
+	}
+	if len(users) != 1 {
+		t.Fatalf("expected 1 user, got %d", len(users))
+	}
+	if !users[0].ID.Called {
+		t.Errorf("ScanFromDB was not called")
+	}
+	if users[0].ID.Value != 20 {
+		t.Errorf("expected Value=20, got %d", users[0].ID.Value)
+	}
+}
+
+func TestFillDeepCtx_NestedCustomScanFromDB(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	ctx := WithDebug(context.Background())
+	rows, err := db.Query(`
+		SELECT u.id as user_id, u.name as user_name, a.id as address_id, a.street as address_street
+		FROM users u
+		JOIN addresses a ON u.address_id = a.id
+		WHERE u.id = 10
+	`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+	users, err := FillDeepCtx[CustomUserWithNested](ctx, rows)
+	if err != nil {
+		t.Fatalf("FillDeepCtx failed: %v", err)
+	}
+	if len(users) != 1 {
+		t.Fatalf("expected 1 user, got %d", len(users))
+	}
+	user := users[0]
+	// Check top-level custom type
+	if !user.ID.Called {
+		t.Errorf("top-level ScanFromDB was not called")
+	}
+	if user.ID.Value != 20 { // original id=10, doubled
+		t.Errorf("expected top-level Value=20, got %d", user.ID.Value)
+	}
+	// Check nested custom type
+	if !user.Address.ID.Called {
+		t.Errorf("nested ScanFromDB was not called")
+	}
+	if user.Address.ID.Value != 2 { // original address id=1, doubled
+		t.Errorf("expected nested Value=2, got %d", user.Address.ID.Value)
+	}
+	if user.Address.Street != "Main St" {
+		t.Errorf("expected Street='Main St', got '%s'", user.Address.Street)
 	}
 }
 

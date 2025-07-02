@@ -167,5 +167,42 @@ fmt.Println("Unused struct tags:", debug.UnusedStructTags)
 - Use the context-based approach in concurrent/server code.
 - Use the global approach for quick scripts or debugging in single-threaded code.
 
+## Custom Field Types (ScanFromDB)
+
+You can use custom field types in your structs by implementing the following interface:
+
+```go
+type ScanFromDB interface {
+    ScanFromDB(interface{}) error
+}
+```
+
+If a struct field implements this interface, enty will call `ScanFromDB` after scanning the raw DB value for that field. This works for both simple and deep mapping.
+
+**Example:**
+
+```go
+type CustomInt struct {
+    Value int64
+}
+
+func (c *CustomInt) ScanFromDB(val interface{}) error {
+    if v, ok := val.(int64); ok {
+        c.Value = v * 2 // custom logic
+        return nil
+    }
+    return fmt.Errorf("not int64: %T", val)
+}
+
+type User struct {
+    ID   CustomInt `db:"user_id"`
+    Name string    `db:"user_name"`
+}
+
+rows, _ := db.Query("SELECT id as user_id, name as user_name FROM users")
+users, err := enty.Fill[User](rows)
+// users[0].ID.Value will be double the DB value
+```
+
 ## License
 MIT 

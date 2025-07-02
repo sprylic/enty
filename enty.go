@@ -68,6 +68,11 @@ func DebugFromContext(ctx context.Context) *DebugInfo {
 	return v.(*DebugInfo)
 }
 
+// ScanFromDB is the interface for custom field types to unmarshal from a DB value.
+type ScanFromDB interface {
+	ScanFromDB(interface{}) error
+}
+
 // Fill maps all rows to a slice of T using struct tags for mapping.
 func Fill[T any](rows *sql.Rows) ([]T, error) {
 	return fillAllInternal[T](rows, false)
@@ -116,7 +121,7 @@ func fillInternal(rows *sql.Rows, dest interface{}, deep bool) error {
 			structVal = destElem
 		}
 
-		fieldPtrs, err := mapFields(structVal, columns, deep)
+		fieldPtrs, _, err := mapFields(structVal, columns, deep)
 		if err != nil {
 			return err
 		}
@@ -245,7 +250,8 @@ func getFieldIndexMapWithJcol(val reflect.Value, deep bool, joinTag string) map[
 
 // mapFields returns a slice of pointers to the struct fields matching the columns.
 // If deep is true, it recursively matches nested structs using db tags.
-func mapFields(structVal reflect.Value, columns []string, deep bool) ([]interface{}, error) {
+// It also returns a slice of post-scan hooks for ScanFromDB fields.
+func mapFields(structVal reflect.Value, columns []string, deep bool) ([]interface{}, []func(), error) {
 	typ := structVal.Type()
 	key := cacheKey(typ, columns, deep)
 	cached, ok := fieldMapCache.Load(key)
@@ -271,9 +277,22 @@ func mapFields(structVal reflect.Value, columns []string, deep bool) ([]interfac
 	}
 	ptrs := make([]interface{}, len(columns))
 	usedFields := make(map[string]bool)
+	var postScanHooks []func()
 	for i, path := range indexPaths {
 		if path != nil {
-			ptrs[i] = getFieldAddr(structVal, path)
+			fieldPtr := getFieldAddr(structVal, path)
+			if implementsScanFromDB(fieldPtr) {
+				tmp := new(interface{})
+				ptrs[i] = tmp
+				// Capture fieldPtr and tmp for post-scan
+				postScanHooks = append(postScanHooks, func(fieldPtr interface{}, tmp *interface{}) func() {
+					return func() {
+						fieldPtr.(ScanFromDB).ScanFromDB(*tmp)
+					}
+				}(fieldPtr, tmp))
+			} else {
+				ptrs[i] = fieldPtr
+			}
 			if debugEnabled {
 				for k, v := range fieldIndexMap {
 					if reflect.DeepEqual(v, path) {
@@ -296,7 +315,6 @@ func mapFields(structVal reflect.Value, columns []string, deep bool) ([]interfac
 		}
 		unused := make([]string, 0)
 		for k, v := range fieldIndexMap {
-			// Exclude parent struct fields with a join tag (non-leaf fields)
 			if !usedFields[k] && !isJoinField(structVal, v) {
 				unused = append(unused, k)
 			}
@@ -307,7 +325,7 @@ func mapFields(structVal reflect.Value, columns []string, deep bool) ([]interfac
 			StructType:       typ.String(),
 		}
 	}
-	return ptrs, nil
+	return ptrs, postScanHooks, nil
 }
 
 // isJoinField returns true if the field at the given index path has a 'join' tag (i.e., is a parent for nested struct mapping).
@@ -346,12 +364,15 @@ func fillAllInternal[T any](rows *sql.Rows, deep bool) ([]T, error) {
 	for rows.Next() {
 		var t T
 		structVal := reflect.ValueOf(&t).Elem()
-		fieldPtrs, err := mapFields(structVal, columns, deep)
+		fieldPtrs, postScanHooks, err := mapFields(structVal, columns, deep)
 		if err != nil {
 			return nil, err
 		}
 		if err := rows.Scan(fieldPtrs...); err != nil {
 			return nil, err
+		}
+		for _, hook := range postScanHooks {
+			hook()
 		}
 		results = append(results, t)
 	}
@@ -398,7 +419,7 @@ func (it *RowIter[T]) Next() bool {
 	}
 	var t T
 	structVal := reflect.ValueOf(&t).Elem()
-	fieldPtrs, err := mapFields(structVal, it.columns, it.deep)
+	fieldPtrs, _, err := mapFields(structVal, it.columns, it.deep)
 	if err != nil {
 		it.err = err
 		return false
@@ -437,15 +458,27 @@ func fillAllInternalCtx[T any](ctx context.Context, rows *sql.Rows, deep bool) (
 	for rows.Next() {
 		var t T
 		structVal := reflect.ValueOf(&t).Elem()
-		fieldPtrs, unmapped, unused, err := mapFieldsCtx(ctx, structVal, columns, deep)
+		fieldPtrs, unmapped, unused, postScanHooks, err := mapFieldsCtx(ctx, structVal, columns, deep)
 		if err != nil {
 			return nil, err
 		}
-		if err := rows.Scan(fieldPtrs...); err != nil {
+		// Create a slice to hold the scanned values
+		scanVals := make([]interface{}, len(fieldPtrs))
+		for i := range fieldPtrs {
+			scanVals[i] = fieldPtrs[i]
+		}
+		if err := rows.Scan(scanVals...); err != nil {
 			return nil, err
 		}
+		// Execute post-scan hooks with access to scanned values
+		for _, hook := range postScanHooks {
+			hook()
+		}
+		// Handle nested custom types with access to scanned values
+		if deep {
+			applyNestedCustomTypes(structVal, columns, scanVals, deep)
+		}
 		results = append(results, t)
-		// Only set debug info for the first row (structure is the same for all rows)
 		if debug := DebugFromContext(ctx); debug != nil && len(results) == 1 {
 			debug.UnmappedColumns = unmapped
 			debug.UnusedStructTags = unused
@@ -455,8 +488,102 @@ func fillAllInternalCtx[T any](ctx context.Context, rows *sql.Rows, deep bool) (
 	return results, rows.Err()
 }
 
+// applyNestedCustomTypes applies ScanFromDB to custom types in nested structs.
+func applyNestedCustomTypes(val reflect.Value, columns []string, scanVals []interface{}, deep bool) {
+	if val.Kind() == reflect.Ptr {
+		val = val.Elem()
+	}
+	t := val.Type()
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		fieldVal := val.Field(i)
+		if !fieldVal.CanAddr() {
+			continue
+		}
+		joinTag := field.Tag.Get("join")
+		if deep && joinTag != "" {
+			// Initialize nested struct if needed
+			if fieldVal.Kind() == reflect.Ptr {
+				if fieldVal.IsNil() {
+					fieldVal.Set(reflect.New(field.Type.Elem()))
+				}
+				fieldVal = fieldVal.Elem()
+			} else if fieldVal.IsZero() {
+				fieldVal.Set(reflect.New(field.Type).Elem())
+			}
+			// Apply custom types in this nested struct
+			applyNestedCustomTypesForStruct(fieldVal, columns, scanVals, joinTag, deep)
+		}
+	}
+}
+
+// applyNestedCustomTypesForStruct applies ScanFromDB to custom types in a specific nested struct.
+func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVals []interface{}, joinTag string, deep bool) {
+	if val.Kind() == reflect.Ptr {
+		val = val.Elem()
+	}
+	t := val.Type()
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		fieldVal := val.Field(i)
+		if !fieldVal.CanAddr() {
+			continue
+		}
+		// Check for recursive nested joins
+		nestedJoinTag := field.Tag.Get("join")
+		if deep && nestedJoinTag != "" {
+			if fieldVal.Kind() == reflect.Ptr {
+				if fieldVal.IsNil() {
+					fieldVal.Set(reflect.New(field.Type.Elem()))
+				}
+				fieldVal = fieldVal.Elem()
+			} else if fieldVal.IsZero() {
+				fieldVal.Set(reflect.New(field.Type).Elem())
+			}
+			// Recursively apply to deeper nested structs
+			applyNestedCustomTypesForStruct(fieldVal, columns, scanVals, nestedJoinTag, deep)
+			continue
+		}
+		// Check if this field implements ScanFromDB
+		iface := fieldVal.Addr().Interface()
+		custom, ok := iface.(ScanFromDB)
+		if !ok {
+			continue
+		}
+		// Find the column for this field
+		jcolTag := field.Tag.Get("jcol")
+		dbTag := field.Tag.Get("db")
+		var colName string
+		if jcolTag != "" {
+			colName = jcolTag
+		} else if dbTag != "" {
+			if strings.HasPrefix(dbTag, joinTag+"_") {
+				colName = dbTag
+			} else {
+				colName = joinTag + "_" + dbTag
+			}
+		} else {
+			colName = joinTag + "_" + field.Name
+		}
+		// Find column index
+		colIdx := -1
+		for j, col := range columns {
+			if col == colName {
+				colIdx = j
+				break
+			}
+		}
+		if colIdx == -1 {
+			continue
+		}
+		// Apply ScanFromDB with the scanned value
+		custom.ScanFromDB(derefPtr(scanVals[colIdx]))
+	}
+}
+
 // mapFieldsCtx is like mapFields but also returns unmapped columns and unused struct tags for context-based debug info.
-func mapFieldsCtx(ctx context.Context, structVal reflect.Value, columns []string, deep bool) ([]interface{}, []string, []string, error) {
+// It also returns a slice of post-scan hooks for ScanFromDB fields.
+func mapFieldsCtx(ctx context.Context, structVal reflect.Value, columns []string, deep bool) ([]interface{}, []string, []string, []func(), error) {
 	typ := structVal.Type()
 	key := cacheKey(typ, columns, deep)
 	cached, ok := fieldMapCache.Load(key)
@@ -479,9 +606,21 @@ func mapFieldsCtx(ctx context.Context, structVal reflect.Value, columns []string
 	}
 	ptrs := make([]interface{}, len(columns))
 	usedFields := make(map[string]bool)
+	var postScanHooks []func()
 	for i, path := range indexPaths {
 		if path != nil {
-			ptrs[i] = getFieldAddr(structVal, path)
+			fieldPtr := getFieldAddr(structVal, path)
+			if implementsScanFromDB(fieldPtr) {
+				tmp := new(interface{})
+				ptrs[i] = tmp
+				postScanHooks = append(postScanHooks, func(fieldPtr interface{}, tmp *interface{}) func() {
+					return func() {
+						fieldPtr.(ScanFromDB).ScanFromDB(*tmp)
+					}
+				}(fieldPtr, tmp))
+			} else {
+				ptrs[i] = fieldPtr
+			}
 			for k, v := range fieldIndexMap {
 				if reflect.DeepEqual(v, path) {
 					usedFields[k] = true
@@ -499,10 +638,76 @@ func mapFieldsCtx(ctx context.Context, structVal reflect.Value, columns []string
 	}
 	unused := make([]string, 0)
 	for k, v := range fieldIndexMap {
-		// Exclude parent struct fields with a join tag (non-leaf fields)
 		if !usedFields[k] && !isJoinField(structVal, v) {
 			unused = append(unused, k)
 		}
 	}
-	return ptrs, unmapped, unused, nil
+	return ptrs, unmapped, unused, postScanHooks, nil
+}
+
+// implementsScanFromDB returns true if the value implements ScanFromDB.
+func implementsScanFromDB(ptr interface{}) bool {
+	_, ok := ptr.(ScanFromDB)
+	return ok
+}
+
+// applyScanFromDB walks struct fields and calls ScanFromDB if implemented.
+func applyScanFromDB(val reflect.Value, columns []string, scanVals []interface{}, deep bool) {
+	if val.Kind() == reflect.Ptr {
+		val = val.Elem()
+	}
+	t := val.Type()
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		fieldVal := val.Field(i)
+		if !fieldVal.CanAddr() {
+			continue
+		}
+		joinTag := field.Tag.Get("join")
+		if deep && joinTag != "" {
+			// Recurse into nested struct
+			if fieldVal.Kind() == reflect.Ptr {
+				if fieldVal.IsNil() {
+					continue
+				}
+				fieldVal = fieldVal.Elem()
+			}
+			applyScanFromDB(fieldVal, columns, scanVals, deep)
+			continue
+		}
+		// Check if this field implements ScanFromDB
+		iface := fieldVal.Addr().Interface()
+		custom, ok := iface.(ScanFromDB)
+		if !ok {
+			continue
+		}
+		// Find the column index for this field
+		dbTag := field.Tag.Get("db")
+		if dbTag == "-" {
+			continue
+		}
+		if dbTag == "" {
+			dbTag = field.Name
+		}
+		colIdx := -1
+		for i, col := range columns {
+			if col == dbTag {
+				colIdx = i
+				break
+			}
+		}
+		if colIdx == -1 {
+			continue
+		}
+		// Call ScanFromDB with the scanned value
+		custom.ScanFromDB(derefPtr(scanVals[colIdx]))
+	}
+}
+
+// derefPtr dereferences a pointer if needed.
+func derefPtr(v interface{}) interface{} {
+	if rv, ok := v.(*interface{}); ok {
+		return *rv
+	}
+	return v
 }
