@@ -12,7 +12,7 @@ A Go library for mapping SQL query results to structs, supporting both simple an
 ## Installation
 
 ```
-go get github.com/trevorak/enty
+go get github.com/sprylic/enty
 ```
 
 ## Usage
@@ -23,7 +23,7 @@ Map all rows to a slice of structs:
 ```go
 import (
     "database/sql"
-    "github.com/trevorak/enty"
+    "github.com/sprylic/enty"
 )
 
 type User struct {
@@ -41,7 +41,7 @@ Map joined results to nested structs using the `join` and `jcol` tags:
 ```go
 import (
     "database/sql"
-    "github.com/trevorak/enty"
+    "github.com/sprylic/enty"
 )
 
 type Address struct {
