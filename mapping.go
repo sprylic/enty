@@ -249,53 +249,6 @@ func getFieldIndexMap(val reflect.Value, deep bool, prefix string) map[string][]
 	return fieldMap
 }
 
-// mapFields returns a slice of pointers to the struct fields matching the columns.
-// If deep is true, it recursively matches nested structs using db tags.
-// It also returns a slice of post-scan hooks for ScanFromDB fields.
-func mapFields(structVal reflect.Value, columns []string, deep bool) ([]interface{}, []func(), error) {
-	typ := structVal.Type()
-	key := cacheKey(typ, columns, deep)
-	cached, ok := fieldMapCache.Load(key)
-	var indexPaths [][]int
-	if !ok {
-		// Build the index paths for each column
-		fieldIndexMap := getFieldIndexMap(structVal, deep, "")
-		indexPaths = make([][]int, len(columns))
-		for i, col := range columns {
-			if path, ok := fieldIndexMap[col]; ok {
-				indexPaths[i] = path
-			} else {
-				indexPaths[i] = nil // unmatched
-			}
-		}
-		fieldMapCache.Store(key, indexPaths)
-	} else {
-		indexPaths = cached.([][]int)
-	}
-	ptrs := make([]interface{}, len(columns))
-	var postScanHooks []func()
-	for i, path := range indexPaths {
-		if path != nil {
-			fieldPtr := getFieldAddr(structVal, path)
-			if implementsScanFromDB(fieldPtr) {
-				tmp := new(interface{})
-				ptrs[i] = tmp
-				// Capture fieldPtr and tmp for post-scan
-				postScanHooks = append(postScanHooks, func(fieldPtr interface{}, tmp *interface{}) func() {
-					return func() {
-						fieldPtr.(ScanFromDB).ScanFromDB(*tmp)
-					}
-				}(fieldPtr, tmp))
-			} else {
-				ptrs[i] = fieldPtr
-			}
-		} else {
-			ptrs[i] = &dummy
-		}
-	}
-	return ptrs, postScanHooks, nil
-}
-
 // isDeepField returns true if the field at the given index path has a 'enty:deep' tag (i.e., is a parent for nested struct mapping).
 func isDeepField(val reflect.Value, indexPath []int) bool {
 	if len(indexPath) != 1 {
