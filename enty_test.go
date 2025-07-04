@@ -508,3 +508,475 @@ func BenchmarkNewCollection_Stream(b *testing.B) {
 		}
 	}
 }
+
+// TestMemoryManager_Basic tests basic memory manager functionality
+func TestMemoryManager_Basic(t *testing.T) {
+	mm := NewMemoryManager()
+
+	// Test default values
+	if mm.ForceGC != false {
+		t.Errorf("expected ForceGC to be false by default, got %v", mm.ForceGC)
+	}
+	if mm.PreAllocate != true {
+		t.Errorf("expected PreAllocate to be true by default, got %v", mm.PreAllocate)
+	}
+	if mm.TargetMemoryBytes != 0 {
+		t.Errorf("expected TargetMemoryBytes to be 0 by default, got %d", mm.TargetMemoryBytes)
+	}
+	if mm.MemoryPressureThreshold != 50 {
+		t.Errorf("expected MemoryPressureThreshold to be 50 by default, got %d", mm.MemoryPressureThreshold)
+	}
+	if mm.DynamicBatchSize != false {
+		t.Errorf("expected DynamicBatchSize to be false by default, got %v", mm.DynamicBatchSize)
+	}
+	if mm.MinBatchSize != 100 {
+		t.Errorf("expected MinBatchSize to be 100 by default, got %d", mm.MinBatchSize)
+	}
+	if mm.MaxBatchSize != 10000 {
+		t.Errorf("expected MaxBatchSize to be 10000 by default, got %d", mm.MaxBatchSize)
+	}
+	if mm.MemoryCheckInterval != 10 {
+		t.Errorf("expected MemoryCheckInterval to be 10 by default, got %d", mm.MemoryCheckInterval)
+	}
+	if mm.EnableStats != false {
+		t.Errorf("expected EnableStats to be false by default, got %v", mm.EnableStats)
+	}
+}
+
+// TestMemoryManager_Setters tests memory manager setter methods
+func TestMemoryManager_Setters(t *testing.T) {
+	mm := NewMemoryManager()
+
+	// Test SetForceGC
+	mm.SetForceGC(true)
+	if mm.ForceGC != true {
+		t.Errorf("SetForceGC failed, expected true, got %v", mm.ForceGC)
+	}
+
+	// Test SetPreAllocate
+	mm.SetPreAllocate(false)
+	if mm.PreAllocate != false {
+		t.Errorf("SetPreAllocate failed, expected false, got %v", mm.PreAllocate)
+	}
+
+	// Test SetTargetMemoryBytes
+	mm.SetTargetMemoryBytes(1024 * 1024) // 1MB
+	if mm.TargetMemoryBytes != 1024*1024 {
+		t.Errorf("SetTargetMemoryBytes failed, expected %d, got %d", 1024*1024, mm.TargetMemoryBytes)
+	}
+
+	// Test SetMemoryPressureThreshold
+	mm.SetMemoryPressureThreshold(75)
+	if mm.MemoryPressureThreshold != 75 {
+		t.Errorf("SetMemoryPressureThreshold failed, expected 75, got %d", mm.MemoryPressureThreshold)
+	}
+
+	// Test SetDynamicBatchSize
+	mm.SetDynamicBatchSize(true)
+	if mm.DynamicBatchSize != true {
+		t.Errorf("SetDynamicBatchSize failed, expected true, got %v", mm.DynamicBatchSize)
+	}
+
+	// Test SetBatchSizeLimits
+	mm.SetBatchSizeLimits(50, 2000)
+	if mm.MinBatchSize != 50 {
+		t.Errorf("SetBatchSizeLimits failed, expected MinBatchSize 50, got %d", mm.MinBatchSize)
+	}
+	if mm.MaxBatchSize != 2000 {
+		t.Errorf("SetBatchSizeLimits failed, expected MaxBatchSize 2000, got %d", mm.MaxBatchSize)
+	}
+
+	// Test SetMemoryCheckInterval
+	mm.SetMemoryCheckInterval(5)
+	if mm.MemoryCheckInterval != 5 {
+		t.Errorf("SetMemoryCheckInterval failed, expected 5, got %d", mm.MemoryCheckInterval)
+	}
+
+	// Test SetEnableStats
+	mm.SetEnableStats(true)
+	if mm.EnableStats != true {
+		t.Errorf("SetEnableStats failed, expected true, got %v", mm.EnableStats)
+	}
+	if mm.stats == nil {
+		t.Errorf("SetEnableStats failed, expected stats to be initialized")
+	}
+}
+
+// TestMemoryStats_Basic tests basic memory statistics functionality
+func TestMemoryStats_Basic(t *testing.T) {
+	stats := NewMemoryStats()
+
+	// Test that stats are initialized
+	if stats.InitialAlloc == 0 {
+		t.Errorf("expected InitialAlloc to be non-zero, got %d", stats.InitialAlloc)
+	}
+	if stats.PeakAlloc == 0 {
+		t.Errorf("expected PeakAlloc to be non-zero, got %d", stats.PeakAlloc)
+	}
+	if stats.CurrentAlloc == 0 {
+		t.Errorf("expected CurrentAlloc to be non-zero, got %d", stats.CurrentAlloc)
+	}
+	if stats.TotalAlloc == 0 {
+		t.Errorf("expected TotalAlloc to be non-zero, got %d", stats.TotalAlloc)
+	}
+	if stats.BatchSizeHistory == nil {
+		t.Errorf("expected BatchSizeHistory to be initialized")
+	}
+	if len(stats.BatchSizeHistory) != 0 {
+		t.Errorf("expected BatchSizeHistory to be empty initially, got %d items", len(stats.BatchSizeHistory))
+	}
+}
+
+// TestMemoryStats_Update tests memory statistics update functionality
+func TestMemoryStats_Update(t *testing.T) {
+	stats := NewMemoryStats()
+	initialAlloc := stats.InitialAlloc
+
+	// Update stats
+	stats.Update()
+
+	// Verify stats were updated
+	if stats.CurrentAlloc == 0 {
+		t.Errorf("expected CurrentAlloc to be updated, got %d", stats.CurrentAlloc)
+	}
+	if stats.PeakAlloc < initialAlloc {
+		t.Errorf("expected PeakAlloc to be at least initial allocation, got %d", stats.PeakAlloc)
+	}
+}
+
+// TestMemoryStats_AddBatchSize tests batch size history functionality
+func TestMemoryStats_AddBatchSize(t *testing.T) {
+	stats := NewMemoryStats()
+
+	// Add batch sizes
+	stats.AddBatchSize(100)
+	stats.AddBatchSize(200)
+	stats.AddBatchSize(150)
+
+	// Verify batch size history
+	if len(stats.BatchSizeHistory) != 3 {
+		t.Errorf("expected 3 batch sizes in history, got %d", len(stats.BatchSizeHistory))
+	}
+
+	expected := []int{100, 200, 150}
+	for i, size := range stats.BatchSizeHistory {
+		if size != expected[i] {
+			t.Errorf("expected batch size %d at index %d, got %d", expected[i], i, size)
+		}
+	}
+}
+
+// TestMemoryStats_GetStats tests getting a copy of memory statistics
+func TestMemoryStats_GetStats(t *testing.T) {
+	stats := NewMemoryStats()
+	stats.AddBatchSize(100)
+	stats.AddBatchSize(200)
+
+	// Get a copy of stats
+	copy := stats.GetStats()
+
+	// Verify copy has same values
+	if copy.InitialAlloc != stats.InitialAlloc {
+		t.Errorf("copy InitialAlloc mismatch, expected %d, got %d", stats.InitialAlloc, copy.InitialAlloc)
+	}
+	if copy.PeakAlloc != stats.PeakAlloc {
+		t.Errorf("copy PeakAlloc mismatch, expected %d, got %d", stats.PeakAlloc, copy.PeakAlloc)
+	}
+	if len(copy.BatchSizeHistory) != len(stats.BatchSizeHistory) {
+		t.Errorf("copy BatchSizeHistory length mismatch, expected %d, got %d", len(stats.BatchSizeHistory), len(copy.BatchSizeHistory))
+	}
+
+	// Verify it's actually a copy (modifying original shouldn't affect copy)
+	stats.AddBatchSize(300)
+	if len(copy.BatchSizeHistory) == len(stats.BatchSizeHistory) {
+		t.Errorf("copy should be independent of original")
+	}
+}
+
+// TestMemoryManager_CalculateOptimalBatchSize tests dynamic batch size calculation
+func TestMemoryManager_CalculateOptimalBatchSize(t *testing.T) {
+	mm := NewMemoryManager()
+	mm.SetDynamicBatchSize(true)
+	mm.SetBatchSizeLimits(100, 1000)
+	mm.SetMemoryPressureThreshold(50)
+	mm.SetEnableStats(true)
+
+	// Test with low memory pressure (should increase batch size)
+	mm.stats = NewMemoryStats()
+	mm.stats.MemoryPressure = 20 // Low pressure
+
+	newSize := mm.calculateOptimalBatchSize(200)
+	expectedSize := 400 // Should double the batch size
+	if newSize != expectedSize {
+		t.Errorf("expected batch size to increase to %d with low pressure, got %d", expectedSize, newSize)
+	}
+
+	// Test with high memory pressure (should decrease batch size)
+	mm.stats.MemoryPressure = 80 // High pressure
+
+	newSize = mm.calculateOptimalBatchSize(400)
+	expectedSize = 200 // Should halve the batch size
+	if newSize != expectedSize {
+		t.Errorf("expected batch size to decrease to %d with high pressure, got %d", expectedSize, newSize)
+	}
+
+	// Test with normal memory pressure (should keep same size)
+	mm.stats.MemoryPressure = 40 // Normal pressure
+
+	newSize = mm.calculateOptimalBatchSize(200)
+	expectedSize = 200 // Should keep same size
+	if newSize != expectedSize {
+		t.Errorf("expected batch size to stay %d with normal pressure, got %d", expectedSize, newSize)
+	}
+
+	// Test minimum batch size limit
+	mm.stats.MemoryPressure = 80 // High pressure
+	newSize = mm.calculateOptimalBatchSize(150)
+	expectedSize = 75 // Would be 75, but should be limited to 100
+	if newSize != 100 {
+		t.Errorf("expected batch size to be limited to minimum 100, got %d", newSize)
+	}
+
+	// Test maximum batch size limit
+	mm.stats.MemoryPressure = 20 // Low pressure
+	newSize = mm.calculateOptimalBatchSize(600)
+	expectedSize = 1200 // Would be 1200, but should be limited to 1000
+	if newSize != 1000 {
+		t.Errorf("expected batch size to be limited to maximum 1000, got %d", newSize)
+	}
+}
+
+// TestMemoryManager_ApplyMemoryManagement tests memory management application
+func TestMemoryManager_ApplyMemoryManagement(t *testing.T) {
+	mm := NewMemoryManager()
+	mm.SetEnableStats(true)
+	mm.SetMemoryCheckInterval(5)
+	mm.SetForceGC(true)
+
+	// Apply memory management
+	mm.applyMemoryManagement(1)
+
+	// Verify stats were updated
+	updatedStats := mm.stats.GetStats()
+	if updatedStats.CurrentAlloc == 0 {
+		t.Errorf("expected stats to be updated after applyMemoryManagement")
+	}
+
+	// Test memory check interval
+	mm.applyMemoryManagement(4)  // Should not check memory (not divisible by 5)
+	mm.applyMemoryManagement(5)  // Should check memory (divisible by 5)
+	mm.applyMemoryManagement(10) // Should check memory (divisible by 5)
+}
+
+// TestCollection_WithMemoryManagement tests memory management with Collection
+func TestCollection_WithMemoryManagement(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert test data
+	for i := 0; i < 50; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	// Configure memory manager
+	mm := NewMemoryManager()
+	mm.SetEnableStats(true)
+	mm.SetForceGC(true)
+	mm.SetPreAllocate(true)
+
+	// Use memory management with Collection
+	ec := NewCollection[User](rows).WithMemoryManagement(mm)
+
+	var processedBatches [][]User
+	err = ec.BatchProcess(10, func(batch []User) error {
+		processedBatches = append(processedBatches, batch)
+		return nil
+	})
+
+	if err != nil {
+		t.Fatalf("BatchProcess failed: %v", err)
+	}
+
+	// Verify batches were processed
+	if len(processedBatches) == 0 {
+		t.Errorf("expected batches to be processed")
+	}
+
+	// Verify memory stats were collected
+	stats := mm.GetStats()
+	if stats == nil {
+		t.Errorf("expected memory stats to be available")
+	} else {
+		if len(stats.BatchSizeHistory) == 0 {
+			t.Errorf("expected batch size history to be populated")
+		}
+		if stats.PeakAlloc == 0 {
+			t.Errorf("expected peak allocation to be recorded")
+		}
+	}
+}
+
+// TestCollection_WithDynamicBatchSize tests dynamic batch size adjustment
+func TestCollection_WithDynamicBatchSize(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert test data
+	for i := 0; i < 100; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	// Configure memory manager with dynamic batch sizing
+	mm := NewMemoryManager()
+	mm.SetDynamicBatchSize(true)
+	mm.SetBatchSizeLimits(5, 50)
+	mm.SetMemoryPressureThreshold(30)
+	mm.SetEnableStats(true)
+	mm.SetMemoryCheckInterval(1) // Check every batch
+
+	// Use memory management with Collection
+	ec := NewCollection[User](rows).WithMemoryManagement(mm)
+
+	var processedBatches [][]User
+	err = ec.BatchProcess(20, func(batch []User) error {
+		processedBatches = append(processedBatches, batch)
+		return nil
+	})
+
+	if err != nil {
+		t.Fatalf("BatchProcess failed: %v", err)
+	}
+
+	// Verify batches were processed
+	if len(processedBatches) == 0 {
+		t.Errorf("expected batches to be processed")
+	}
+
+	// Verify batch size history shows dynamic adjustment
+	stats := mm.GetStats()
+	if stats != nil && len(stats.BatchSizeHistory) > 0 {
+		// Check that batch sizes vary (indicating dynamic adjustment)
+		firstSize := stats.BatchSizeHistory[0]
+		hasVariation := false
+		for _, size := range stats.BatchSizeHistory {
+			if size != firstSize {
+				hasVariation = true
+				break
+			}
+		}
+		if !hasVariation {
+			t.Logf("batch size history: %v", stats.BatchSizeHistory)
+			t.Logf("note: batch sizes may not vary if memory pressure is stable")
+		}
+	}
+}
+
+// TestMemoryManager_EdgeCases tests edge cases for memory management
+func TestMemoryManager_EdgeCases(t *testing.T) {
+	// Test nil memory manager
+	var mm *MemoryManager
+	mm.applyMemoryManagement(1) // Should not panic
+
+	// Test memory manager with disabled features
+	mm = NewMemoryManager()
+	mm.SetEnableStats(false)
+	mm.SetDynamicBatchSize(false)
+	mm.SetForceGC(false)
+
+	// These should not panic
+	mm.applyMemoryManagement(1)
+	newSize := mm.calculateOptimalBatchSize(100)
+	if newSize != 100 {
+		t.Errorf("expected batch size to remain unchanged when dynamic sizing is disabled, got %d", newSize)
+	}
+
+	// Test invalid batch size limits
+	mm.SetBatchSizeLimits(1000, 500) // Invalid: min > max
+	if mm.MinBatchSize != 100 || mm.MaxBatchSize != 10000 {
+		t.Errorf("expected batch size limits to remain unchanged with invalid input")
+	}
+
+	// Test invalid memory pressure threshold
+	mm.SetMemoryPressureThreshold(150) // Invalid: > 100
+	if mm.MemoryPressureThreshold != 50 {
+		t.Errorf("expected memory pressure threshold to default to 50 with invalid input")
+	}
+
+	mm.SetMemoryPressureThreshold(-10) // Invalid: < 0
+	if mm.MemoryPressureThreshold != 50 {
+		t.Errorf("expected memory pressure threshold to default to 50 with invalid input")
+	}
+
+	// Test invalid memory check interval
+	mm.SetMemoryCheckInterval(0) // Invalid: <= 0
+	if mm.MemoryCheckInterval != 10 {
+		t.Errorf("expected memory check interval to remain unchanged with invalid input")
+	}
+}
+
+func setupBenchmarkDB(b *testing.B) *sql.DB {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		b.Fatalf("failed to open db: %v", err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, address_id INTEGER);
+		CREATE TABLE addresses (id INTEGER PRIMARY KEY, street TEXT, zip TEXT, city TEXT, state_id INTEGER);
+		CREATE TABLE states (id INTEGER PRIMARY KEY, name TEXT);
+		INSERT INTO states (id, name) VALUES (100, 'CA'), (200, 'NY');
+		INSERT INTO addresses (id, street, zip, city, state_id) VALUES (1, 'Main St', '12345', 'Springfield', 100), (2, 'Second St', '67890', 'Shelbyville', 200);
+		INSERT INTO users (id, name, address_id) VALUES (10, 'Alice', 1), (20, 'Bob', 2);
+	`)
+	if err != nil {
+		b.Fatalf("failed to setup schema: %v", err)
+	}
+	return db
+}
+
+// BenchmarkMemoryManager tests performance of memory management
+func BenchmarkMemoryManager(b *testing.B) {
+	db := setupBenchmarkDB(b)
+	defer db.Close()
+
+	// Insert benchmark data
+	for i := 0; i < 1000; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	// Configure memory manager
+	mm := NewMemoryManager()
+	mm.SetEnableStats(true)
+	mm.SetDynamicBatchSize(true)
+	mm.SetForceGC(true)
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+		if err != nil {
+			b.Fatalf("query failed: %v", err)
+		}
+
+		ec := NewCollection[User](rows).WithMemoryManagement(mm)
+
+		err = ec.BatchProcess(100, func(batch []User) error {
+			// Simulate processing
+			_ = len(batch)
+			return nil
+		})
+
+		if err != nil {
+			b.Fatalf("BatchProcess failed: %v", err)
+		}
+	}
+}

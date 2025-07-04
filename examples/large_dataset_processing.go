@@ -92,7 +92,10 @@ func exampleBatchProcessing(db *sql.DB) error {
 	var totalProcessed int64
 	var batchCount int64
 
-	batchProcessor := enty.NewBatchProcessor[User](1000, func(batch []User) error {
+	ec := enty.NewCollection[User](rows)
+
+	start := time.Now()
+	err = ec.BatchProcess(1000, func(batch []User) error {
 		// Process each batch
 		for _, user := range batch {
 			// Simulate processing (e.g., save to file, send to API, etc.)
@@ -109,9 +112,6 @@ func exampleBatchProcessing(db *sql.DB) error {
 
 		return nil
 	})
-
-	start := time.Now()
-	err = batchProcessor.Process(rows)
 	duration := time.Since(start)
 
 	if err != nil {
@@ -142,7 +142,10 @@ func exampleDeepBatchProcessing(db *sql.DB) error {
 	var totalProcessed int64
 	var batchCount int64
 
-	batchProcessor := enty.NewDeepBatchProcessor[User](500, func(batch []User) error {
+	batchProcessor := enty.NewDeepCollection[User](rows)
+
+	start := time.Now()
+	err = batchProcessor.BatchProcess(500, func(batch []User) error {
 		// Process each batch with nested address data
 		for _, user := range batch {
 			// Simulate processing with nested data
@@ -162,9 +165,6 @@ func exampleDeepBatchProcessing(db *sql.DB) error {
 
 		return nil
 	})
-
-	start := time.Now()
-	err = batchProcessor.Process(rows)
 	duration := time.Since(start)
 
 	if err != nil {
@@ -187,7 +187,10 @@ func exampleStreamingProcessing(db *sql.DB) error {
 
 	var totalProcessed int64
 
-	streamProcessor := enty.NewStreamProcessor[User](func(user User) error {
+	streamProcessor := enty.NewCollection[User](rows)
+
+	start := time.Now()
+	err = streamProcessor.Stream(func(user User) error {
 		// Process each user individually
 		_ = user.Name // Use the data
 
@@ -200,9 +203,6 @@ func exampleStreamingProcessing(db *sql.DB) error {
 
 		return nil
 	})
-
-	start := time.Now()
-	err = streamProcessor.Process(rows)
 	duration := time.Since(start)
 
 	if err != nil {
@@ -223,8 +223,8 @@ func exampleChannelStreaming(db *sql.DB) error {
 		return err
 	}
 
-	streamer := enty.NewChannelStreamer[User](100) // Buffer size of 100
-	resultChan, errorChan := streamer.Stream(rows)
+	ec := enty.NewCollection[User](rows) // Buffer size of 100
+	resultChan, errorChan := ec.StreamToChannel(100)
 
 	var totalProcessed int64
 	const numWorkers = 4
@@ -287,7 +287,10 @@ func exampleMemoryManagement(db *sql.DB) error {
 
 	var totalProcessed int64
 
-	batchProcessor := enty.BatchProcessorWithMemoryManagement[User](
+	ec := enty.NewCollection[User](rows).WithMemoryManagement(mm)
+
+	start := time.Now()
+	err = ec.BatchProcess(
 		500, // Smaller batch size for memory management
 		func(batch []User) error {
 			// Process batch
@@ -304,12 +307,8 @@ func exampleMemoryManagement(db *sql.DB) error {
 
 			return nil
 		},
-		false, // deep mapping
-		mm,
 	)
 
-	start := time.Now()
-	err = batchProcessor.Process(rows)
 	duration := time.Since(start)
 
 	if err != nil {
@@ -325,11 +324,9 @@ func exampleMemoryManagement(db *sql.DB) error {
 func exampleContextBasedProcessing(db *sql.DB) error {
 	fmt.Println("\n=== Example 6: Context-Based Processing with Debug Info ===")
 
-	// Create context with timeout and debug info
+	// Create context with timeout
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-
-	ctx = enty.WithDebug(ctx) // Enable debug info
 
 	rows, err := db.Query("SELECT id as user_id, name as user_name, email as user_email, 'extra_column' as extra FROM users LIMIT 100")
 	if err != nil {
@@ -338,13 +335,13 @@ func exampleContextBasedProcessing(db *sql.DB) error {
 
 	var totalProcessed int64
 
-	batchProcessor := enty.NewBatchProcessor[User](50, func(batch []User) error {
+	ec := enty.NewCollection[User](rows).WithDebug().WithContext(ctx)
+
+	start := time.Now()
+	err = ec.BatchProcess(50, func(batch []User) error {
 		atomic.AddInt64(&totalProcessed, int64(len(batch)))
 		return nil
 	})
-
-	start := time.Now()
-	err = batchProcessor.ProcessCtx(ctx, rows)
 	duration := time.Since(start)
 
 	if err != nil {
@@ -352,7 +349,7 @@ func exampleContextBasedProcessing(db *sql.DB) error {
 	}
 
 	// Get debug info
-	debug := enty.DebugFromContext(ctx)
+	debug := ec.GetDebugInfo()
 	fmt.Printf("Completed: %d users processed in %v\n", atomic.LoadInt64(&totalProcessed), duration)
 	fmt.Printf("Debug info - Unmapped columns: %v\n", debug.UnmappedColumns)
 	fmt.Printf("Debug info - Unused struct tags: %v\n", debug.UnusedStructTags)
@@ -373,7 +370,8 @@ func examplePerformanceComparison(db *sql.DB) error {
 	}
 
 	start := time.Now()
-	users, err := enty.Fill[User](rows1)
+	ec := enty.NewCollection[User](rows1)
+	users, err := ec.GetCollection()
 	duration1 := time.Since(start)
 	if err != nil {
 		return err
@@ -389,11 +387,11 @@ func examplePerformanceComparison(db *sql.DB) error {
 
 	var batchCount int64
 	start = time.Now()
-	batchProcessor := enty.NewBatchProcessor[User](100, func(batch []User) error {
+	ec = enty.NewCollection[User](rows2)
+	err = ec.BatchProcess(100, func(batch []User) error {
 		atomic.AddInt64(&batchCount, 1)
 		return nil
 	})
-	err = batchProcessor.Process(rows2)
 	duration2 := time.Since(start)
 	if err != nil {
 		return err
@@ -409,11 +407,11 @@ func examplePerformanceComparison(db *sql.DB) error {
 
 	var streamCount int64
 	start = time.Now()
-	streamProcessor := enty.NewStreamProcessor[User](func(user User) error {
+	ec = enty.NewCollection[User](rows3)
+	err = ec.Stream(func(user User) error {
 		atomic.AddInt64(&streamCount, 1)
 		return nil
 	})
-	err = streamProcessor.Process(rows3)
 	duration3 := time.Since(start)
 	if err != nil {
 		return err

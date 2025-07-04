@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 // fieldMapCache caches field index paths for struct type, columns, and deep flag.
@@ -139,8 +141,11 @@ func (c *Collection[T]) batchProcess(batchSize int, processor func([]T) error) e
 	}
 
 	var batch []T
+	currentBatchSize := batchSize
+	batchNum := 0
+
 	if c.memoryManager != nil && c.memoryManager.PreAllocate {
-		batch = make([]T, 0, batchSize)
+		batch = make([]T, 0, currentBatchSize)
 	}
 
 	for c.rows.Next() {
@@ -159,17 +164,34 @@ func (c *Collection[T]) batchProcess(batchSize int, processor func([]T) error) e
 		batch = append(batch, t)
 
 		// Process batch when it reaches the specified size
-		if len(batch) >= batchSize {
+		if len(batch) >= currentBatchSize {
 			if err := processor(batch); err != nil {
 				return err
 			}
-			batch = batch[:0] // Reset slice while keeping capacity
 
-			// Apply memory management after processing batch
-			if c.memoryManager != nil && c.memoryManager.ForceGC {
-				// Force garbage collection after processing each batch
-				// Note: In a real implementation, you might want to use runtime.GC()
-				// but it's not available in this context. This is a placeholder.
+			// Update memory statistics if enabled
+			if c.memoryManager != nil && c.memoryManager.EnableStats && c.memoryManager.stats != nil {
+				c.memoryManager.stats.AddBatchSize(len(batch))
+			}
+
+			batch = batch[:0] // Reset slice while keeping capacity
+			batchNum++
+
+			// Apply memory management
+			if c.memoryManager != nil {
+				c.memoryManager.applyMemoryManagement(batchNum)
+
+				// Calculate optimal batch size for next batch if dynamic sizing is enabled
+				if c.memoryManager.DynamicBatchSize {
+					newBatchSize := c.memoryManager.calculateOptimalBatchSize(currentBatchSize)
+					if newBatchSize != currentBatchSize {
+						currentBatchSize = newBatchSize
+						// Reallocate batch slice with new capacity if needed
+						if cap(batch) != currentBatchSize {
+							batch = make([]T, 0, currentBatchSize)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -178,6 +200,11 @@ func (c *Collection[T]) batchProcess(batchSize int, processor func([]T) error) e
 	if len(batch) > 0 {
 		if err := processor(batch); err != nil {
 			return err
+		}
+
+		// Update memory statistics for final batch
+		if c.memoryManager != nil && c.memoryManager.EnableStats && c.memoryManager.stats != nil {
+			c.memoryManager.stats.AddBatchSize(len(batch))
 		}
 	}
 
@@ -197,8 +224,11 @@ func (c *Collection[T]) batchProcessCtx(batchSize int, processor func([]T) error
 	}
 
 	var batch []T
+	currentBatchSize := batchSize
+	batchNum := 0
+
 	if c.memoryManager != nil && c.memoryManager.PreAllocate {
-		batch = make([]T, 0, batchSize)
+		batch = make([]T, 0, currentBatchSize)
 	}
 
 	for c.rows.Next() {
@@ -224,17 +254,34 @@ func (c *Collection[T]) batchProcessCtx(batchSize int, processor func([]T) error
 		batch = append(batch, t)
 
 		// Process batch when it reaches the specified size
-		if len(batch) >= batchSize {
+		if len(batch) >= currentBatchSize {
 			if err := processor(batch); err != nil {
 				return err
 			}
-			batch = batch[:0] // Reset slice while keeping capacity
 
-			// Apply memory management after processing batch
-			if c.memoryManager != nil && c.memoryManager.ForceGC {
-				// Force garbage collection after processing each batch
-				// Note: In a real implementation, you might want to use runtime.GC()
-				// but it's not available in this context. This is a placeholder.
+			// Update memory statistics if enabled
+			if c.memoryManager != nil && c.memoryManager.EnableStats && c.memoryManager.stats != nil {
+				c.memoryManager.stats.AddBatchSize(len(batch))
+			}
+
+			batch = batch[:0] // Reset slice while keeping capacity
+			batchNum++
+
+			// Apply memory management
+			if c.memoryManager != nil {
+				c.memoryManager.applyMemoryManagement(batchNum)
+
+				// Calculate optimal batch size for next batch if dynamic sizing is enabled
+				if c.memoryManager.DynamicBatchSize {
+					newBatchSize := c.memoryManager.calculateOptimalBatchSize(currentBatchSize)
+					if newBatchSize != currentBatchSize {
+						currentBatchSize = newBatchSize
+						// Reallocate batch slice with new capacity if needed
+						if cap(batch) != currentBatchSize {
+							batch = make([]T, 0, currentBatchSize)
+						}
+					}
+				}
 			}
 		}
 
@@ -250,6 +297,11 @@ func (c *Collection[T]) batchProcessCtx(batchSize int, processor func([]T) error
 	if len(batch) > 0 {
 		if err := processor(batch); err != nil {
 			return err
+		}
+
+		// Update memory statistics for final batch
+		if c.memoryManager != nil && c.memoryManager.EnableStats && c.memoryManager.stats != nil {
+			c.memoryManager.stats.AddBatchSize(len(batch))
 		}
 	}
 
@@ -1085,6 +1137,96 @@ type MemoryManager struct {
 	PreAllocate bool
 	// Target memory usage in bytes (0 = no limit)
 	TargetMemoryBytes int64
+	// Memory pressure threshold percentage (0-100)
+	MemoryPressureThreshold int
+	// Dynamic batch size adjustment enabled
+	DynamicBatchSize bool
+	// Minimum batch size when using dynamic adjustment
+	MinBatchSize int
+	// Maximum batch size when using dynamic adjustment
+	MaxBatchSize int
+	// Memory check interval (number of batches)
+	MemoryCheckInterval int
+	// Enable memory statistics collection
+	EnableStats bool
+	// Memory statistics
+	stats *MemoryStats
+}
+
+// MemoryStats holds memory usage statistics
+type MemoryStats struct {
+	InitialAlloc     uint64
+	PeakAlloc        uint64
+	CurrentAlloc     uint64
+	TotalAlloc       uint64
+	NumGC            uint32
+	LastGC           time.Time
+	MemoryPressure   float64
+	BatchSizeHistory []int
+	mu               sync.RWMutex
+}
+
+// NewMemoryStats creates a new MemoryStats instance
+func NewMemoryStats() *MemoryStats {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return &MemoryStats{
+		InitialAlloc:     m.Alloc,
+		PeakAlloc:        m.Alloc,
+		CurrentAlloc:     m.Alloc,
+		TotalAlloc:       m.TotalAlloc,
+		NumGC:            m.NumGC,
+		LastGC:           time.Now(),
+		MemoryPressure:   0.0,
+		BatchSizeHistory: make([]int, 0),
+	}
+}
+
+// Update updates memory statistics
+func (ms *MemoryStats) Update() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+
+	ms.CurrentAlloc = m.Alloc
+	ms.TotalAlloc = m.TotalAlloc
+	ms.NumGC = m.NumGC
+
+	if m.Alloc > ms.PeakAlloc {
+		ms.PeakAlloc = m.Alloc
+	}
+
+	// Calculate memory pressure as percentage of target (if set)
+	if ms.InitialAlloc > 0 {
+		growth := float64(m.Alloc-ms.InitialAlloc) / float64(ms.InitialAlloc) * 100
+		ms.MemoryPressure = growth
+	}
+}
+
+// GetStats returns a copy of current memory statistics
+func (ms *MemoryStats) GetStats() MemoryStats {
+	ms.mu.RLock()
+	defer ms.mu.RUnlock()
+
+	return MemoryStats{
+		InitialAlloc:     ms.InitialAlloc,
+		PeakAlloc:        ms.PeakAlloc,
+		CurrentAlloc:     ms.CurrentAlloc,
+		TotalAlloc:       ms.TotalAlloc,
+		NumGC:            ms.NumGC,
+		LastGC:           ms.LastGC,
+		MemoryPressure:   ms.MemoryPressure,
+		BatchSizeHistory: append([]int{}, ms.BatchSizeHistory...),
+	}
+}
+
+// AddBatchSize adds a batch size to the history
+func (ms *MemoryStats) AddBatchSize(size int) {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	ms.BatchSizeHistory = append(ms.BatchSizeHistory, size)
 }
 
 func (mm *MemoryManager) SetForceGC(forceGC bool) {
@@ -1099,11 +1241,140 @@ func (mm *MemoryManager) SetTargetMemoryBytes(bytes int64) {
 	mm.TargetMemoryBytes = bytes
 }
 
+// SetMemoryPressureThreshold sets the memory pressure threshold percentage
+func (mm *MemoryManager) SetMemoryPressureThreshold(threshold int) {
+	if threshold < 0 || threshold > 100 {
+		threshold = 50 // default to 50%
+	}
+	mm.MemoryPressureThreshold = threshold
+}
+
+// SetDynamicBatchSize enables/disables dynamic batch size adjustment
+func (mm *MemoryManager) SetDynamicBatchSize(enabled bool) {
+	mm.DynamicBatchSize = enabled
+}
+
+// SetBatchSizeLimits sets the minimum and maximum batch sizes for dynamic adjustment
+func (mm *MemoryManager) SetBatchSizeLimits(min, max int) {
+	if min > 0 && max >= min {
+		mm.MinBatchSize = min
+		mm.MaxBatchSize = max
+	}
+}
+
+// SetMemoryCheckInterval sets how often to check memory (in batches)
+func (mm *MemoryManager) SetMemoryCheckInterval(interval int) {
+	if interval > 0 {
+		mm.MemoryCheckInterval = interval
+	}
+}
+
+// SetEnableStats enables/disables memory statistics collection
+func (mm *MemoryManager) SetEnableStats(enabled bool) {
+	mm.EnableStats = enabled
+	if enabled && mm.stats == nil {
+		mm.stats = NewMemoryStats()
+	}
+}
+
+// GetStats returns memory statistics if enabled
+func (mm *MemoryManager) GetStats() *MemoryStats {
+	if mm.stats != nil {
+		return mm.stats
+	}
+	return nil
+}
+
+// applyMemoryManagement applies memory management strategies
+func (mm *MemoryManager) applyMemoryManagement(batchNum int) {
+	if mm == nil {
+		return
+	}
+
+	// Update statistics if enabled
+	if mm.EnableStats && mm.stats != nil {
+		mm.stats.Update()
+	}
+
+	// Check memory pressure and apply strategies
+	if mm.MemoryCheckInterval > 0 && batchNum%mm.MemoryCheckInterval == 0 {
+		mm.checkMemoryPressure()
+	}
+
+	// Force garbage collection if enabled
+	if mm.ForceGC {
+		runtime.GC()
+		if mm.EnableStats && mm.stats != nil {
+			mm.stats.LastGC = time.Now()
+		}
+	}
+}
+
+// checkMemoryPressure checks current memory pressure and adjusts if needed
+func (mm *MemoryManager) checkMemoryPressure() {
+	if mm.stats == nil {
+		return
+	}
+
+	stats := mm.stats.GetStats()
+
+	// Check if we're exceeding target memory usage
+	if mm.TargetMemoryBytes > 0 && stats.CurrentAlloc > uint64(mm.TargetMemoryBytes) {
+		// Force garbage collection to try to free memory
+		runtime.GC()
+		if mm.EnableStats && mm.stats != nil {
+			mm.stats.LastGC = time.Now()
+		}
+	}
+
+	// Check memory pressure threshold
+	if mm.MemoryPressureThreshold > 0 && stats.MemoryPressure > float64(mm.MemoryPressureThreshold) {
+		// Memory pressure is high, could trigger additional strategies
+		// For now, just log or could implement more aggressive GC
+	}
+}
+
+// calculateOptimalBatchSize calculates optimal batch size based on memory pressure
+func (mm *MemoryManager) calculateOptimalBatchSize(currentBatchSize int) int {
+	if !mm.DynamicBatchSize || mm.stats == nil {
+		return currentBatchSize
+	}
+
+	stats := mm.stats.GetStats()
+
+	// If memory pressure is high, reduce batch size
+	if stats.MemoryPressure > float64(mm.MemoryPressureThreshold) {
+		newSize := currentBatchSize / 2
+		if newSize >= mm.MinBatchSize {
+			return newSize
+		}
+		return mm.MinBatchSize
+	}
+
+	// If memory pressure is low, increase batch size
+	if stats.MemoryPressure < float64(mm.MemoryPressureThreshold/2) {
+		newSize := currentBatchSize * 2
+		if newSize <= mm.MaxBatchSize {
+			return newSize
+		}
+		return mm.MaxBatchSize
+	}
+
+	return currentBatchSize
+}
+
 // NewMemoryManager creates a new MemoryManager with default settings.
 func NewMemoryManager() *MemoryManager {
 	return &MemoryManager{
-		ForceGC:           false,
-		PreAllocate:       true,
-		TargetMemoryBytes: 0,
+		ForceGC:                 false,
+		PreAllocate:             true,
+		TargetMemoryBytes:       0,
+		MemoryPressureThreshold: 50,
+		DynamicBatchSize:        false,
+		MinBatchSize:            100,
+		MaxBatchSize:            10000,
+		MemoryCheckInterval:     10,
+		EnableStats:             false,
+		stats:                   nil,
 	}
 }

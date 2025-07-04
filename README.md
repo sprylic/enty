@@ -214,19 +214,86 @@ func (ct *CustomType) ScanFromDB(value interface{}) error {
 
 ### Memory Management
 ```go
-// Configure memory management for large datasets
+// Configure advanced memory management for large datasets
 mm := enty.NewMemoryManager()
-mm.ForceGC = true
-mm.PreAllocate = true
-mm.TargetMemoryBytes = 100 * 1024 * 1024 // 100MB
+mm.SetForceGC(true)                    // Force garbage collection after each batch
+mm.SetPreAllocate(true)                // Pre-allocate slice capacity
+mm.SetTargetMemoryBytes(100 * 1024 * 1024) // 100MB target
+mm.SetMemoryPressureThreshold(75)      // 75% memory pressure threshold
+mm.SetDynamicBatchSize(true)           // Enable dynamic batch size adjustment
+mm.SetBatchSizeLimits(100, 5000)      // Min/max batch sizes for dynamic adjustment
+mm.SetMemoryCheckInterval(5)           // Check memory every 5 batches
+mm.SetEnableStats(true)                // Enable memory statistics collection
 
 // Use with Collection API
-err := enty.NewCollection[User](rows).
-    WithMemoryManagement(mm).
-    BatchProcess(1000, func(batch []User) error {
-        // Process batch
-        return nil
-    })
+ec := enty.NewCollection[User](rows).WithMemoryManagement(mm)
+err := ec.BatchProcess(1000, func(batch []User) error {
+    // Process batch
+    return nil
+})
+
+// Get memory statistics after processing
+if stats := mm.GetStats(); stats != nil {
+    fmt.Printf("Peak memory usage: %d bytes\n", stats.PeakAlloc)
+    fmt.Printf("Memory pressure: %.2f%%\n", stats.MemoryPressure)
+    fmt.Printf("Number of GC cycles: %d\n", stats.NumGC)
+    fmt.Printf("Batch size history: %v\n", stats.BatchSizeHistory)
+}
+```
+
+### Advanced Memory Management Features
+
+The memory management system provides several advanced features for optimizing large dataset processing:
+
+#### Dynamic Batch Size Adjustment
+```go
+mm := enty.NewMemoryManager()
+mm.SetDynamicBatchSize(true)
+mm.SetBatchSizeLimits(100, 5000)  // Min: 100, Max: 5000
+mm.SetMemoryPressureThreshold(60) // 60% threshold
+
+// Batch size will automatically adjust based on memory pressure:
+// - High pressure (>60%): Reduce batch size by half
+// - Low pressure (<30%): Double batch size
+// - Normal pressure: Keep current batch size
+```
+
+#### Memory Pressure Monitoring
+```go
+mm := enty.NewMemoryManager()
+mm.SetEnableStats(true)
+mm.SetMemoryCheckInterval(10) // Check every 10 batches
+
+// Memory pressure is calculated as percentage growth from initial allocation
+// This helps identify when memory usage is growing too quickly
+```
+
+#### Memory Statistics
+```go
+mm := enty.NewMemoryManager()
+mm.SetEnableStats(true)
+
+// After processing, get detailed statistics
+stats := mm.GetStats()
+if stats != nil {
+    fmt.Printf("Initial allocation: %d bytes\n", stats.InitialAlloc)
+    fmt.Printf("Peak allocation: %d bytes\n", stats.PeakAlloc)
+    fmt.Printf("Current allocation: %d bytes\n", stats.CurrentAlloc)
+    fmt.Printf("Total allocation: %d bytes\n", stats.TotalAlloc)
+    fmt.Printf("Memory pressure: %.2f%%\n", stats.MemoryPressure)
+    fmt.Printf("GC cycles: %d\n", stats.NumGC)
+    fmt.Printf("Last GC: %v\n", stats.LastGC)
+    fmt.Printf("Batch size history: %v\n", stats.BatchSizeHistory)
+}
+```
+
+#### Target Memory Usage
+```go
+mm := enty.NewMemoryManager()
+mm.SetTargetMemoryBytes(50 * 1024 * 1024) // 50MB limit
+
+// When current allocation exceeds target, automatic GC is triggered
+// This helps prevent out-of-memory errors
 ```
 
 ## Performance Considerations
@@ -247,7 +314,3 @@ See the `examples/` directory for comprehensive examples:
 ```bash
 go get github.com/sprylic/enty
 ```
-
-## License
-
-MIT License - see LICENSE file for details. 
