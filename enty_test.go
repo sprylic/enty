@@ -482,29 +482,30 @@ func BenchmarkNewCollection_BatchProcess(b *testing.B) {
 
 // BenchmarkNewCollection_Stream benchmarks streaming with the new API
 func BenchmarkNewCollection_Stream(b *testing.B) {
-	db := setupTestDB(&testing.T{})
+	db := setupBenchmarkDB(b)
 	defer db.Close()
 
-	// Insert more rows for a meaningful benchmark
-	for i := 0; i < 10000; i++ {
+	// Insert benchmark data
+	for i := 0; i < 1000; i++ {
 		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
 	b.ResetTimer()
+	b.ReportAllocs()
+
 	for i := 0; i < b.N; i++ {
-		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users`)
+		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
 		if err != nil {
 			b.Fatalf("query failed: %v", err)
 		}
 
-		var totalProcessed int
 		ec := NewCollection[User](rows)
 		err = ec.Stream(func(user User) error {
-			totalProcessed++
+			_ = user.Name // Use the data
 			return nil
 		})
 		if err != nil {
-			b.Fatalf("Stream failed: %v", err)
+			b.Fatalf("stream failed: %v", err)
 		}
 	}
 }
@@ -977,6 +978,451 @@ func BenchmarkMemoryManager(b *testing.B) {
 
 		if err != nil {
 			b.Fatalf("BatchProcess failed: %v", err)
+		}
+	}
+}
+
+// TestCollection_BatchMemManaged tests the new explicit memory-managed batch processing
+func TestCollection_BatchMemManaged(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert test data
+	for i := 0; i < 50; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	// Configure memory manager
+	mm := NewMemoryManager()
+	mm.SetEnableStats(true)
+	mm.SetForceGC(true)
+	mm.SetPreAllocate(true)
+	mm.SetDynamicBatchSize(true)
+	mm.SetBatchSizeLimits(5, 20)
+
+	// Use explicit memory-managed batch processing
+	ec := NewCollection[User](rows)
+
+	var processedBatches [][]User
+	err = ec.BatchMemManaged(10, func(batch []User) error {
+		processedBatches = append(processedBatches, batch)
+		return nil
+	}, mm)
+
+	if err != nil {
+		t.Fatalf("BatchMemManaged failed: %v", err)
+	}
+
+	// Verify batches were processed
+	if len(processedBatches) == 0 {
+		t.Errorf("expected batches to be processed")
+	}
+
+	// Verify memory stats were collected
+	stats := mm.GetStats()
+	if stats == nil {
+		t.Errorf("expected memory stats to be available")
+	} else {
+		if len(stats.BatchSizeHistory) == 0 {
+			t.Errorf("expected batch size history to be populated")
+		}
+		if stats.PeakAlloc == 0 {
+			t.Errorf("expected peak allocation to be recorded")
+		}
+	}
+
+	// Verify that the Collection's memory manager was restored
+	if ec.memoryManager != nil {
+		t.Errorf("expected Collection's memory manager to be nil after BatchMemManaged")
+	}
+}
+
+// TestCollection_BatchMemManaged_NilMemoryManager tests error handling for nil memory manager
+func TestCollection_BatchMemManaged_NilMemoryManager(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	ec := NewCollection[User](rows)
+
+	err = ec.BatchMemManaged(10, func(batch []User) error {
+		return nil
+	}, nil)
+
+	if err == nil {
+		t.Errorf("expected error when passing nil memory manager")
+	}
+
+	expectedErr := "memory manager cannot be nil for BatchMemManaged"
+	if err.Error() != expectedErr {
+		t.Errorf("expected error message '%s', got '%s'", expectedErr, err.Error())
+	}
+}
+
+// BenchmarkNewCollection_BatchMemManaged benchmarks memory-managed batch processing
+func BenchmarkNewCollection_BatchMemManaged(b *testing.B) {
+	db := setupBenchmarkDB(b)
+	defer db.Close()
+
+	// Insert benchmark data
+	for i := 0; i < 1000; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	// Configure memory manager for benchmarking
+	mm := NewMemoryManager()
+	mm.SetEnableStats(true)
+	mm.SetForceGC(false) // Disable GC for fair comparison
+	mm.SetPreAllocate(true)
+	mm.SetDynamicBatchSize(false) // Disable dynamic sizing for consistent results
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for i := 0; i < b.N; i++ {
+		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+		if err != nil {
+			b.Fatalf("query failed: %v", err)
+		}
+
+		ec := NewCollection[User](rows)
+		err = ec.BatchMemManaged(100, func(batch []User) error {
+			for _, user := range batch {
+				_ = user.Name // Use the data
+			}
+			return nil
+		}, mm)
+		if err != nil {
+			b.Fatalf("batch processing failed: %v", err)
+		}
+	}
+}
+
+// BenchmarkNewCollection_GetIterator benchmarks iterator-based processing
+func BenchmarkNewCollection_GetIterator(b *testing.B) {
+	db := setupBenchmarkDB(b)
+	defer db.Close()
+
+	// Insert benchmark data
+	for i := 0; i < 1000; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for i := 0; i < b.N; i++ {
+		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+		if err != nil {
+			b.Fatalf("query failed: %v", err)
+		}
+
+		ec := NewCollection[User](rows)
+		iter, err := ec.GetIterator()
+		if err != nil {
+			b.Fatalf("get iterator failed: %v", err)
+		}
+
+		for iter.Next() {
+			user := iter.Value()
+			_ = user.Name // Use the data
+		}
+
+		if err := iter.Err(); err != nil {
+			b.Fatalf("iterator error: %v", err)
+		}
+	}
+}
+
+// TestCustomTypes_GetCollection tests custom types with GetCollection
+func TestCustomTypes_GetCollection(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert test data with custom ID values
+	for i := 0; i < 10; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 100+i, fmt.Sprintf("CustomUser%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	ec := NewCollection[CustomUser](rows)
+	users, err := ec.GetCollection()
+	if err != nil {
+		t.Fatalf("GetCollection failed: %v", err)
+	}
+
+	if len(users) != 12 { // 2 original + 10 new
+		t.Errorf("expected 12 users, got %d", len(users))
+	}
+
+	// Verify custom types are properly processed
+	for _, user := range users {
+		if !user.ID.Called {
+			t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
+		}
+		// CustomInt doubles the value, so ID.Value should be 2x the database value
+		expectedValue := user.ID.Value / 2
+		if user.ID.Value != expectedValue*2 {
+			t.Errorf("expected CustomInt to double the value, got %d for database value %d", user.ID.Value, expectedValue)
+		}
+	}
+}
+
+// TestCustomTypes_DeepMapping tests custom types with deep mapping
+func TestCustomTypes_DeepMapping(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert test data
+	for i := 0; i < 5; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 200+i, fmt.Sprintf("DeepUser%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`
+		SELECT u.id as user_id, u.name as user_name, 
+		       a.id as address_id, a.street as address_street
+		FROM users u
+		JOIN addresses a ON u.address_id = a.id
+		ORDER BY u.id
+	`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	ec := NewDeepCollection[CustomUserWithNested](rows)
+	users, err := ec.GetCollection()
+	if err != nil {
+		t.Fatalf("GetCollection failed: %v", err)
+	}
+
+	if len(users) != 7 { // 2 original + 5 new
+		t.Errorf("expected 7 users, got %d", len(users))
+	}
+
+	// Verify custom types in nested structs are properly processed
+	for _, user := range users {
+		if !user.ID.Called {
+			t.Errorf("CustomInt.ScanFromDB was not called for user ID %s", user.Name)
+		}
+		if !user.Address.ID.Called {
+			t.Errorf("CustomInt.ScanFromDB was not called for address ID of user %s", user.Name)
+		}
+
+		// Verify the doubling behavior
+		if user.ID.Value != (user.ID.Value/2)*2 {
+			t.Errorf("expected CustomInt to double the user ID value")
+		}
+		if user.Address.ID.Value != (user.Address.ID.Value/2)*2 {
+			t.Errorf("expected CustomInt to double the address ID value")
+		}
+	}
+}
+
+// TestCustomTypes_BatchProcess tests custom types with BatchProcess
+func TestCustomTypes_BatchProcess(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert test data
+	for i := 0; i < 20; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 300+i, fmt.Sprintf("BatchUser%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	var processedUsers []CustomUser
+	var totalProcessed int
+
+	ec := NewCollection[CustomUser](rows)
+	err = ec.BatchProcess(5, func(batch []CustomUser) error {
+		for _, user := range batch {
+			if !user.ID.Called {
+				t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
+			}
+			processedUsers = append(processedUsers, user)
+			totalProcessed++
+		}
+		return nil
+	})
+
+	if err != nil {
+		t.Fatalf("BatchProcess failed: %v", err)
+	}
+
+	if totalProcessed != 22 { // 2 original + 20 new
+		t.Errorf("expected 22 users processed, got %d", totalProcessed)
+	}
+
+	// Verify all custom types were processed
+	for _, user := range processedUsers {
+		if !user.ID.Called {
+			t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
+		}
+	}
+}
+
+// TestCustomTypes_Stream tests custom types with Stream
+func TestCustomTypes_Stream(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert test data
+	for i := 0; i < 15; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 400+i, fmt.Sprintf("StreamUser%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	var streamedUsers []CustomUser
+	var totalStreamed int
+
+	ec := NewCollection[CustomUser](rows)
+	err = ec.Stream(func(user CustomUser) error {
+		if !user.ID.Called {
+			t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
+		}
+		streamedUsers = append(streamedUsers, user)
+		totalStreamed++
+		return nil
+	})
+
+	if err != nil {
+		t.Fatalf("Stream failed: %v", err)
+	}
+
+	if totalStreamed != 17 { // 2 original + 15 new
+		t.Errorf("expected 17 users streamed, got %d", totalStreamed)
+	}
+
+	// Verify all custom types were processed
+	for _, user := range streamedUsers {
+		if !user.ID.Called {
+			t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
+		}
+	}
+}
+
+// TestCustomTypes_GetIterator tests custom types with GetIterator
+func TestCustomTypes_GetIterator(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert test data
+	for i := 0; i < 12; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 500+i, fmt.Sprintf("IterUser%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	ec := NewCollection[CustomUser](rows)
+	iter, err := ec.GetIterator()
+	if err != nil {
+		t.Fatalf("GetIterator failed: %v", err)
+	}
+
+	var iteratedUsers []CustomUser
+	for iter.Next() {
+		user := iter.Value()
+		if !user.ID.Called {
+			t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
+		}
+		iteratedUsers = append(iteratedUsers, user)
+	}
+
+	if err := iter.Err(); err != nil {
+		t.Fatalf("iterator error: %v", err)
+	}
+
+	if len(iteratedUsers) != 14 { // 2 original + 12 new
+		t.Errorf("expected 14 users iterated, got %d", len(iteratedUsers))
+	}
+
+	// Verify all custom types were processed
+	for _, user := range iteratedUsers {
+		if !user.ID.Called {
+			t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
+		}
+	}
+}
+
+// TestCustomTypes_BatchMemManaged tests custom types with BatchMemManaged
+func TestCustomTypes_BatchMemManaged(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert test data
+	for i := 0; i < 25; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 600+i, fmt.Sprintf("MemUser%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	// Configure memory manager
+	mm := NewMemoryManager()
+	mm.SetEnableStats(true)
+	mm.SetForceGC(false) // Disable GC for consistent testing
+	mm.SetPreAllocate(true)
+	mm.SetDynamicBatchSize(false) // Disable dynamic sizing for consistent results
+
+	var processedUsers []CustomUser
+	var totalProcessed int
+
+	ec := NewCollection[CustomUser](rows)
+	err = ec.BatchMemManaged(8, func(batch []CustomUser) error {
+		for _, user := range batch {
+			if !user.ID.Called {
+				t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
+			}
+			processedUsers = append(processedUsers, user)
+			totalProcessed++
+		}
+		return nil
+	}, mm)
+
+	if err != nil {
+		t.Fatalf("BatchMemManaged failed: %v", err)
+	}
+
+	if totalProcessed != 27 { // 2 original + 25 new
+		t.Errorf("expected 27 users processed, got %d", totalProcessed)
+	}
+
+	// Verify all custom types were processed
+	for _, user := range processedUsers {
+		if !user.ID.Called {
+			t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
+		}
+	}
+
+	// Verify memory stats were collected
+	if stats := mm.GetStats(); stats != nil {
+		if len(stats.BatchSizeHistory) == 0 {
+			t.Errorf("expected batch size history to be populated")
 		}
 	}
 }

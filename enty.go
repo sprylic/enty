@@ -128,6 +128,31 @@ func (c *Collection[T]) BatchProcess(batchSize int, processor func([]T) error) e
 	return c.batchProcess(batchSize, processor)
 }
 
+// BatchMemManaged processes rows in batches with explicit memory management.
+// This method provides advanced memory management features including dynamic batch sizing,
+// memory pressure monitoring, and automatic garbage collection.
+func (c *Collection[T]) BatchMemManaged(batchSize int, processor func([]T) error, mm *MemoryManager) error {
+	if c.err != nil {
+		return c.err
+	}
+
+	if mm == nil {
+		return errors.New("memory manager cannot be nil for BatchMemManaged")
+	}
+
+	// Store the memory manager temporarily for this operation
+	originalMM := c.memoryManager
+	c.memoryManager = mm
+	defer func() {
+		c.memoryManager = originalMM
+	}()
+
+	if c.ctx != context.Background() {
+		return c.batchProcessCtx(batchSize, processor)
+	}
+	return c.batchProcess(batchSize, processor)
+}
+
 // batchProcess is the internal implementation for batch processing without context.
 func (c *Collection[T]) batchProcess(batchSize int, processor func([]T) error) error {
 	if c.rows == nil {
@@ -767,7 +792,7 @@ func (it *RowIter[T]) Next() bool {
 	}
 	var t T
 	structVal := reflect.ValueOf(&t).Elem()
-	fieldPtrs, _, err := mapFields(structVal, it.columns, it.deep)
+	fieldPtrs, postScanHooks, err := mapFields(structVal, it.columns, it.deep)
 	if err != nil {
 		it.err = err
 		return false
@@ -775,6 +800,10 @@ func (it *RowIter[T]) Next() bool {
 	if err := it.rows.Scan(fieldPtrs...); err != nil {
 		it.err = err
 		return false
+	}
+	// Execute post-scan hooks for custom types
+	for _, hook := range postScanHooks {
+		hook()
 	}
 	it.val = t
 	return true

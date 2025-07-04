@@ -270,28 +270,33 @@ func exampleChannelStreaming(db *sql.DB) error {
 	return nil
 }
 
-// Example 5: Memory Management
+// Example 5: Memory Management with BatchMemManaged
 func exampleMemoryManagement(db *sql.DB) error {
-	fmt.Println("\n=== Example 5: Memory Management ===")
+	fmt.Println("\n=== Example 5: Memory Management with BatchMemManaged ===")
 
 	rows, err := db.Query("SELECT id as user_id, name as user_name, email as user_email FROM users")
 	if err != nil {
 		return err
 	}
 
-	// Configure memory management
+	// Configure advanced memory management
 	mm := enty.NewMemoryManager()
-	mm.ForceGC = true                       // Force garbage collection after each batch
-	mm.PreAllocate = true                   // Pre-allocate slice capacity
-	mm.TargetMemoryBytes = 50 * 1024 * 1024 // 50MB target
+	mm.SetForceGC(true)                       // Force garbage collection after each batch
+	mm.SetPreAllocate(true)                   // Pre-allocate slice capacity
+	mm.SetTargetMemoryBytes(50 * 1024 * 1024) // 50MB target
+	mm.SetMemoryPressureThreshold(75)         // 75% memory pressure threshold
+	mm.SetDynamicBatchSize(true)              // Enable dynamic batch size adjustment
+	mm.SetBatchSizeLimits(100, 2000)          // Min/max batch sizes for dynamic adjustment
+	mm.SetMemoryCheckInterval(5)              // Check memory every 5 batches
+	mm.SetEnableStats(true)                   // Enable memory statistics collection
 
 	var totalProcessed int64
 
-	ec := enty.NewCollection[User](rows).WithMemoryManagement(mm)
+	ec := enty.NewCollection[User](rows)
 
 	start := time.Now()
-	err = ec.BatchProcess(
-		500, // Smaller batch size for memory management
+	err = ec.BatchMemManaged(
+		500, // Initial batch size (will be adjusted dynamically)
 		func(batch []User) error {
 			// Process batch
 			for _, user := range batch {
@@ -307,6 +312,7 @@ func exampleMemoryManagement(db *sql.DB) error {
 
 			return nil
 		},
+		mm,
 	)
 
 	duration := time.Since(start)
@@ -317,6 +323,16 @@ func exampleMemoryManagement(db *sql.DB) error {
 
 	fmt.Printf("Completed: %d users processed with memory management in %v\n",
 		atomic.LoadInt64(&totalProcessed), duration)
+
+	// Display memory statistics
+	if stats := mm.GetStats(); stats != nil {
+		fmt.Printf("Memory Statistics:\n")
+		fmt.Printf("  Peak memory usage: %d bytes (%.2f MB)\n", stats.PeakAlloc, float64(stats.PeakAlloc)/1024/1024)
+		fmt.Printf("  Memory pressure: %.2f%%\n", stats.MemoryPressure)
+		fmt.Printf("  Number of GC cycles: %d\n", stats.NumGC)
+		fmt.Printf("  Batch size history: %v\n", stats.BatchSizeHistory)
+	}
+
 	return nil
 }
 
@@ -351,9 +367,13 @@ func exampleContextBasedProcessing(db *sql.DB) error {
 	// Get debug info
 	debug := ec.GetDebugInfo()
 	fmt.Printf("Completed: %d users processed in %v\n", atomic.LoadInt64(&totalProcessed), duration)
-	fmt.Printf("Debug info - Unmapped columns: %v\n", debug.UnmappedColumns)
-	fmt.Printf("Debug info - Unused struct tags: %v\n", debug.UnusedStructTags)
-	fmt.Printf("Debug info - Struct type: %s\n", debug.StructType)
+	if debug != nil {
+		fmt.Printf("Debug info - Unmapped columns: %v\n", debug.UnmappedColumns)
+		fmt.Printf("Debug info - Unused struct tags: %v\n", debug.UnusedStructTags)
+		fmt.Printf("Debug info - Struct type: %s\n", debug.StructType)
+	} else {
+		fmt.Printf("No debug info available\n")
+	}
 
 	return nil
 }

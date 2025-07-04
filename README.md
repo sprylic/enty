@@ -225,12 +225,12 @@ mm.SetBatchSizeLimits(100, 5000)      // Min/max batch sizes for dynamic adjustm
 mm.SetMemoryCheckInterval(5)           // Check memory every 5 batches
 mm.SetEnableStats(true)                // Enable memory statistics collection
 
-// Use with Collection API
-ec := enty.NewCollection[User](rows).WithMemoryManagement(mm)
-err := ec.BatchProcess(1000, func(batch []User) error {
+// Use explicit memory-managed batch processing
+ec := enty.NewCollection[User](rows)
+err := ec.BatchMemManaged(1000, func(batch []User) error {
     // Process batch
     return nil
-})
+}, mm)
 
 // Get memory statistics after processing
 if stats := mm.GetStats(); stats != nil {
@@ -241,60 +241,39 @@ if stats := mm.GetStats(); stats != nil {
 }
 ```
 
-### Advanced Memory Management Features
+### Memory Management API Design
 
-The memory management system provides several advanced features for optimizing large dataset processing:
+The library provides two approaches for batch processing:
 
-#### Dynamic Batch Size Adjustment
+#### Standard Batch Processing
 ```go
+// Simple batch processing without memory management
+ec := enty.NewCollection[User](rows)
+err := ec.BatchProcess(1000, func(batch []User) error {
+    // Process batch
+    return nil
+})
+```
+
+#### Memory-Managed Batch Processing
+```go
+// Explicit memory-managed batch processing
 mm := enty.NewMemoryManager()
+mm.SetEnableStats(true)
 mm.SetDynamicBatchSize(true)
-mm.SetBatchSizeLimits(100, 5000)  // Min: 100, Max: 5000
-mm.SetMemoryPressureThreshold(60) // 60% threshold
 
-// Batch size will automatically adjust based on memory pressure:
-// - High pressure (>60%): Reduce batch size by half
-// - Low pressure (<30%): Double batch size
-// - Normal pressure: Keep current batch size
+ec := enty.NewCollection[User](rows)
+err := ec.BatchMemManaged(1000, func(batch []User) error {
+    // Process batch with automatic memory management
+    return nil
+}, mm)
 ```
 
-#### Memory Pressure Monitoring
-```go
-mm := enty.NewMemoryManager()
-mm.SetEnableStats(true)
-mm.SetMemoryCheckInterval(10) // Check every 10 batches
-
-// Memory pressure is calculated as percentage growth from initial allocation
-// This helps identify when memory usage is growing too quickly
-```
-
-#### Memory Statistics
-```go
-mm := enty.NewMemoryManager()
-mm.SetEnableStats(true)
-
-// After processing, get detailed statistics
-stats := mm.GetStats()
-if stats != nil {
-    fmt.Printf("Initial allocation: %d bytes\n", stats.InitialAlloc)
-    fmt.Printf("Peak allocation: %d bytes\n", stats.PeakAlloc)
-    fmt.Printf("Current allocation: %d bytes\n", stats.CurrentAlloc)
-    fmt.Printf("Total allocation: %d bytes\n", stats.TotalAlloc)
-    fmt.Printf("Memory pressure: %.2f%%\n", stats.MemoryPressure)
-    fmt.Printf("GC cycles: %d\n", stats.NumGC)
-    fmt.Printf("Last GC: %v\n", stats.LastGC)
-    fmt.Printf("Batch size history: %v\n", stats.BatchSizeHistory)
-}
-```
-
-#### Target Memory Usage
-```go
-mm := enty.NewMemoryManager()
-mm.SetTargetMemoryBytes(50 * 1024 * 1024) // 50MB limit
-
-// When current allocation exceeds target, automatic GC is triggered
-// This helps prevent out-of-memory errors
-```
+This design provides:
+- **Clear intent**: Users explicitly choose memory management
+- **No confusion**: Memory management is only available where it makes sense
+- **Better discoverability**: Users see the option when browsing methods
+- **Simpler implementation**: No need for WithMemoryManagement() method chaining
 
 ## Performance Considerations
 
