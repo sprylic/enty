@@ -20,13 +20,13 @@ type Address struct {
 	Street string        `db:"address_street"`
 	Zip    string        `db:"address_zip"`
 	City   string        `db:"address_City"`
-	State  State         `join:"state"`
+	State  State         `enty:"deep"`
 }
 
 type User struct {
 	ID      sql.NullInt64 `db:"user_id"`
 	Name    string        `db:"user_name"`
-	Address Address       `join:"address"`
+	Address Address       `enty:"deep"`
 }
 
 type CustomInt struct {
@@ -56,7 +56,7 @@ type CustomAddress struct {
 type CustomUserWithNested struct {
 	ID      CustomInt     `db:"user_id"`
 	Name    string        `db:"user_name"`
-	Address CustomAddress `join:"address"`
+	Address CustomAddress `enty:"deep"`
 }
 
 func setupTestDB(t *testing.T) *sql.DB {

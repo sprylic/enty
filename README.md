@@ -4,8 +4,8 @@ A Go library for mapping SQL query results to structs.
 
 ## Features
 - Map `*sql.Rows` to struct using unified Collection API
-- Support for nested structs (e.g., joined tables) via `NewDeepCollection` using the `join` tag
-- Uses struct tags (`db:"column_name"`, `join:"alias"`, and `alias:"alias"`) for flexible mapping
+- Support for nested structs (e.g., joined tables) via `NewDeepCollection` using the `enty:"deep"` tag
+- Uses struct tags (`db:"column_name"`, `enty:"deep"`, and `alias:"alias"`) for flexible mapping
 - Batch processing for large datasets (millions of rows)
 - Streaming capabilities for memory-efficient processing
 - Channel-based streaming for concurrent processing
@@ -39,13 +39,13 @@ type User struct {
 }
 ```
 
-### `join` tag
+### `enty:"deep"` tag
 Marks a struct field for nested mapping in deep mode:
 ```go
 type User struct {
     ID      int     `db:"user_id"`
     Name    string  `db:"user_name"`
-    Address Address `join:"address"`  // Will be populated in deep mode
+    Address Address `enty:"deep"`  // Will be populated in deep mode
 }
 ```
 
@@ -59,7 +59,7 @@ type User struct {
 ```
 
 ### Nested Struct Example
-For nested structs, use the `join` tag to mark the field, and use `db` or `alias` to specify the column names:
+For nested structs, use the `enty:"deep"` tag to mark the field, and use `db` or `alias` to specify the column names:
 ```go
 type Address struct {
     ID     int    `db:"id" alias:"address_id"`      // Uses column "address_id"
@@ -70,7 +70,7 @@ type Address struct {
 type User struct {
     ID      int     `db:"user_id"`
     Name    string  `db:"user_name"`
-    Address Address `join:"true"`      // Will be populated in deep mode
+    Address Address `enty:"deep"`      // Will be populated in deep mode
 }
 ```
 

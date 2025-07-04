@@ -18,7 +18,7 @@ type User struct {
 	ID      sql.NullInt64 `db:"user_id"`
 	Name    string        `db:"user_name"`
 	Email   string        `db:"user_email"`
-	Address Address       `join:"address"`
+	Address Address       `enty:"deep"`
 }
 
 type Address struct {

@@ -105,9 +105,9 @@ func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVa
 		if !fieldVal.CanAddr() {
 			continue
 		}
-		// Check for recursive nested joins
-		joinTag := field.Tag.Get("join")
-		if deep && joinTag != "" {
+		// Check for recursive nested deep structs
+		deepTag := field.Tag.Get("enty")
+		if deep && deepTag == "deep" {
 			if fieldVal.Kind() == reflect.Ptr {
 				if fieldVal.IsNil() {
 					fieldVal.Set(reflect.New(field.Type.Elem()))
@@ -215,7 +215,7 @@ func mapFieldsCtx(ctx context.Context, structVal reflect.Value, columns []string
 	}
 	unused := make([]string, 0)
 	for k, v := range fieldIndexMap {
-		if !usedFields[k] && !isJoinField(structVal, v) {
+		if !usedFields[k] && !isDeepField(structVal, v) {
 			unused = append(unused, k)
 		}
 	}
@@ -264,8 +264,8 @@ func getFieldIndexMap(val reflect.Value, deep bool, prefix string) map[string][]
 			continue
 		}
 
-		joinTag := field.Tag.Get("join")
-		if deep && joinTag != "" {
+		deepTag := field.Tag.Get("enty")
+		if deep && deepTag == "deep" {
 			// Only initialize nested struct if it is zero (uninitialized), and never after scanning
 			if fieldVal.Kind() == reflect.Ptr {
 				if fieldVal.IsNil() {
@@ -349,8 +349,8 @@ func mapFields(structVal reflect.Value, columns []string, deep bool) ([]interfac
 	return ptrs, postScanHooks, nil
 }
 
-// isJoinField returns true if the field at the given index path has a 'join' tag (i.e., is a parent for nested struct mapping).
-func isJoinField(val reflect.Value, indexPath []int) bool {
+// isDeepField returns true if the field at the given index path has a 'enty:deep' tag (i.e., is a parent for nested struct mapping).
+func isDeepField(val reflect.Value, indexPath []int) bool {
 	if len(indexPath) != 1 {
 		return false
 	}
@@ -362,7 +362,7 @@ func isJoinField(val reflect.Value, indexPath []int) bool {
 		return false
 	}
 	field := t.Field(indexPath[0])
-	return field.Tag.Get("join") != ""
+	return field.Tag.Get("enty") == "deep"
 }
 
 func fillAllInternal[T any](rows *sql.Rows, deep bool) ([]T, error) {
