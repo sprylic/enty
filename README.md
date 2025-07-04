@@ -5,7 +5,7 @@ A Go library for mapping SQL query results to structs.
 ## Features
 - Map `*sql.Rows` to struct using unified Collection API
 - Support for nested structs (e.g., joined tables) via `NewDeepCollection` using the `join` tag
-- Uses struct tags (`db:"column_name"`, `join:"alias"`, and `jcol:"join_column"`) for flexible mapping
+- Uses struct tags (`db:"column_name"`, `join:"alias"`, and `alias:"alias"`) for flexible mapping
 - Batch processing for large datasets (millions of rows)
 - Streaming capabilities for memory-efficient processing
 - Channel-based streaming for concurrent processing
@@ -49,12 +49,28 @@ type User struct {
 }
 ```
 
-### `jcol` tag
-Specifies the exact column name for join fields:
+### `alias` tag
+Overrides the column name for a struct field (alternative to `db`):
+```go
+type User struct {
+    ID   int    `db:"id" alias:"user_id"`   // Uses column "user_id"
+    Name string `db:"user_name"`    // Uses column "user_name"
+}
+```
+
+### Nested Struct Example
+For nested structs, use the `join` tag to mark the field, and use `db` or `alias` to specify the column names:
 ```go
 type Address struct {
-    ID     int    `db:"id" jcol:"address_id"`      // Maps to "address_id" column
-    Street string `db:"street" jcol:"address_street"` // Maps to "address_street" column
+    ID     int    `db:"id" alias:"address_id"`      // Uses column "address_id"
+    Street string `db:"address_street"`     // Uses column "address_street"
+    City   string `db:"address_city"`       // Uses column "address_city"
+}
+
+type User struct {
+    ID      int     `db:"user_id"`
+    Name    string  `db:"user_name"`
+    Address Address `join:"true"`      // Will be populated in deep mode
 }
 ```
 

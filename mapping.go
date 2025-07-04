@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"sync"
 )
 
@@ -95,7 +94,7 @@ func applyNestedCustomTypes(val reflect.Value, columns []string, scanVals []inte
 }
 
 // applyNestedCustomTypesForStruct applies ScanFromDB to custom types in a specific nested struct.
-func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVals []interface{}, joinTag string, deep bool) {
+func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVals []interface{}, prefix string, deep bool) {
 	if val.Kind() == reflect.Ptr {
 		val = val.Elem()
 	}
@@ -107,8 +106,8 @@ func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVa
 			continue
 		}
 		// Check for recursive nested joins
-		nestedJoinTag := field.Tag.Get("join")
-		if deep && nestedJoinTag != "" {
+		joinTag := field.Tag.Get("join")
+		if deep && joinTag != "" {
 			if fieldVal.Kind() == reflect.Ptr {
 				if fieldVal.IsNil() {
 					fieldVal.Set(reflect.New(field.Type.Elem()))
@@ -117,8 +116,7 @@ func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVa
 			} else if fieldVal.IsZero() {
 				fieldVal.Set(reflect.New(field.Type).Elem())
 			}
-			// Recursively apply to deeper nested structs
-			applyNestedCustomTypesForStruct(fieldVal, columns, scanVals, nestedJoinTag, deep)
+			applyNestedCustomTypesForStruct(fieldVal, columns, scanVals, prefix, deep)
 			continue
 		}
 		// Check if this field implements ScanFromDB
@@ -127,20 +125,15 @@ func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVa
 		if !ok {
 			continue
 		}
-		// Find the column for this field
-		jcolTag := field.Tag.Get("jcol")
+		aliasTag := field.Tag.Get("alias")
 		dbTag := field.Tag.Get("db")
 		var colName string
-		if jcolTag != "" {
-			colName = jcolTag
+		if aliasTag != "" {
+			colName = prefix + aliasTag
 		} else if dbTag != "" {
-			if strings.HasPrefix(dbTag, joinTag+"_") {
-				colName = dbTag
-			} else {
-				colName = joinTag + "_" + dbTag
-			}
+			colName = prefix + dbTag
 		} else {
-			colName = joinTag + "_" + field.Name
+			colName = prefix + field.Name
 		}
 		// Find column index
 		colIdx := -1
@@ -282,73 +275,31 @@ func getFieldIndexMap(val reflect.Value, deep bool, prefix string) map[string][]
 			} else if fieldVal.IsZero() {
 				fieldVal.Set(reflect.New(field.Type).Elem())
 			}
-			nestedMap := getFieldIndexMapWithJcol(fieldVal, deep, joinTag)
+			nestedMap := getFieldIndexMap(fieldVal, deep, prefix)
 			for k, v := range nestedMap {
 				fieldMap[k] = append([]int{i}, v...)
 			}
 			continue
 		}
 
+		aliasTag := field.Tag.Get("alias")
 		dbTag := field.Tag.Get("db")
-		if dbTag == "-" {
-			continue
+		var colName string
+		if aliasTag != "" {
+			colName = prefix + aliasTag
+		} else if dbTag != "" {
+			colName = prefix + dbTag
+		} else {
+			colName = prefix + field.Name
 		}
-		if dbTag == "" {
-			dbTag = field.Name
-		}
-		colName := prefix + dbTag
 		fieldMap[colName] = []int{i}
 	}
 	return fieldMap
 }
 
-// getFieldIndexMapWithJcol is used for nested structs with join tag, supporting jcol for join-specific column names.
-func getFieldIndexMapWithJcol(val reflect.Value, deep bool, joinTag string) map[string][]int {
-	if val.Kind() == reflect.Ptr {
-		val = val.Elem()
-	}
-	fieldMap := make(map[string][]int)
-	valType := val.Type()
-	for i := 0; i < val.NumField(); i++ {
-		field := valType.Field(i)
-		fieldVal := val.Field(i)
-		if !fieldVal.CanAddr() {
-			continue
-		}
-		// Support recursive nested joins
-		nestedJoinTag := field.Tag.Get("join")
-		if deep && nestedJoinTag != "" {
-			if fieldVal.Kind() == reflect.Ptr {
-				if fieldVal.IsNil() {
-					fieldVal.Set(reflect.New(field.Type.Elem()))
-				}
-				fieldVal = fieldVal.Elem()
-			} else if fieldVal.IsZero() {
-				fieldVal.Set(reflect.New(field.Type).Elem())
-			}
-			nestedMap := getFieldIndexMapWithJcol(fieldVal, deep, nestedJoinTag)
-			for k, v := range nestedMap {
-				fieldMap[k] = append([]int{i}, v...)
-			}
-			continue
-		}
-		jcolTag := field.Tag.Get("jcol")
-		dbTag := field.Tag.Get("db")
-		var colName string
-		if jcolTag != "" {
-			colName = jcolTag
-		} else if dbTag != "" {
-			if strings.HasPrefix(dbTag, joinTag+"_") {
-				colName = dbTag
-			} else {
-				colName = joinTag + "_" + dbTag
-			}
-		} else {
-			colName = joinTag + "_" + field.Name
-		}
-		fieldMap[colName] = []int{i}
-	}
-	return fieldMap
+// getFieldIndexMapWithJoin is now just a wrapper for getFieldIndexMap for compatibility
+func getFieldIndexMapWithJoin(val reflect.Value, deep bool, prefix string) map[string][]int {
+	return getFieldIndexMap(val, deep, prefix)
 }
 
 // mapFields returns a slice of pointers to the struct fields matching the columns.

@@ -11,15 +11,15 @@ import (
 )
 
 type State struct {
-	ID   sql.NullInt64 `db:"id" jcol:"state_id"`
-	Name string        `db:"name" jcol:"state_name"`
+	ID   sql.NullInt64 `db:"state_id"`
+	Name string        `db:"state_name"`
 }
 
 type Address struct {
-	ID     sql.NullInt64 `db:"id" jcol:"address_id"`
-	Street string        `db:"street" jcol:"address_street"`
+	ID     sql.NullInt64 `db:"address_id"`
+	Street string        `db:"address_street"`
 	Zip    string        `db:"address_zip"`
-	City   string        // fallback: address_City
+	City   string        `db:"address_City"`
 	State  State         `join:"state"`
 }
 
@@ -49,8 +49,8 @@ type CustomUser struct {
 }
 
 type CustomAddress struct {
-	ID     CustomInt `db:"id" jcol:"address_id"`
-	Street string    `db:"street" jcol:"address_street"`
+	ID     CustomInt `db:"address_id"`
+	Street string    `db:"address_street"`
 }
 
 type CustomUserWithNested struct {
@@ -1424,5 +1424,68 @@ func TestCustomTypes_BatchMemManaged(t *testing.T) {
 		if len(stats.BatchSizeHistory) == 0 {
 			t.Errorf("expected batch size history to be populated")
 		}
+	}
+}
+
+// TestAliasTagAsColumnName tests that alias can be used as a column name override
+func TestAliasTagAsColumnName(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	type UserAlias struct {
+		ID   sql.NullInt64 `alias:"user_id"`
+		Name string        `db:"user_name"`
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	ec := NewCollection[UserAlias](rows)
+	users, err := ec.GetCollection()
+	if err != nil {
+		t.Fatalf("GetCollection failed: %v", err)
+	}
+	if len(users) != 2 {
+		t.Errorf("expected 2 users, got %d", len(users))
+	}
+}
+
+// TestAliasOverridesDBTag tests that alias takes precedence over db when both are present
+func TestAliasOverridesDBTag(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert a row with different values for user_id and user_id_alias
+	_, err := db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 999, "AliasUser", 1)
+	if err != nil {
+		t.Fatalf("failed to insert test row: %v", err)
+	}
+
+	// Use a query that aliases the id column as both user_id and user_id_alias
+	rows, err := db.Query(`SELECT id as user_id, id+1000 as user_id_alias, name as user_name FROM users WHERE id = 999`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	type UserAliasOverride struct {
+		ID   int    `alias:"user_id_alias" db:"user_id"`
+		Name string `db:"user_name"`
+	}
+
+	ec := NewCollection[UserAliasOverride](rows)
+	users, err := ec.GetCollection()
+	if err != nil {
+		t.Fatalf("GetCollection failed: %v", err)
+	}
+	if len(users) != 1 {
+		t.Fatalf("expected 1 user, got %d", len(users))
+	}
+	if users[0].ID != 1999 {
+		t.Errorf("expected ID to be 1999 (from alias), got %d", users[0].ID)
+	}
+	if users[0].Name != "AliasUser" {
+		t.Errorf("expected Name to be AliasUser, got %s", users[0].Name)
 	}
 }

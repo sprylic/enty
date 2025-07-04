@@ -22,11 +22,11 @@ type User struct {
 }
 
 type Address struct {
-	ID     sql.NullInt64 `db:"id" jcol:"address_id"`
-	Street string        `db:"street" jcol:"address_street"`
-	City   string        `db:"city" jcol:"address_city"`
-	State  string        `db:"state" jcol:"address_state"`
-	Zip    string        `db:"zip" jcol:"address_zip"`
+	ID     sql.NullInt64 `db:"address_id"`
+	Street string        `db:"address_street"`
+	City   string        `db:"address_city"`
+	State  string        `db:"address_state"`
+	Zip    string        `db:"address_zip"`
 }
 
 // setupLargeTestDB creates a test database with a large number of records
