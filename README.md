@@ -279,7 +279,8 @@ This design provides:
 
 - **Small datasets (< 1000 rows)**: Use `GetCollection()` for simplicity
 - **Medium datasets (1000-100,000 rows)**: Use `BatchProcess` with appropriate batch sizes
-- **Large datasets (> 100,000 rows)**: Use `Stream` or `StreamToChannel` for memory efficiency
+- **Large datasets (> 100,000 rows)**: Use `GetIterator()`, `Stream`, or `StreamToChannel` for memory efficiency
+- **Very large datasets with memory constraints**: Use `BatchMemManaged` with memory management for automatic batch size adjustment and garbage collection
 - **Concurrent processing**: Use `StreamToChannel` with worker goroutines
 
 ## Examples
