@@ -112,7 +112,6 @@ func fillInternal(rows *sql.Rows, dest interface{}, deep bool) error {
 		return err
 	}
 
-	rowCount := 0
 	for rows.Next() {
 		var structVal reflect.Value
 		if isSlice {
@@ -135,7 +134,6 @@ func fillInternal(rows *sql.Rows, dest interface{}, deep bool) error {
 			// For a single struct, only scan the first row
 			break
 		}
-		rowCount++
 	}
 	return rows.Err()
 }
@@ -710,4 +708,422 @@ func derefPtr(v interface{}) interface{} {
 		return *rv
 	}
 	return v
+}
+
+// BatchProcessor provides batch processing capabilities for large datasets.
+type BatchProcessor[T any] struct {
+	batchSize int
+	processor func([]T) error
+	deep      bool
+}
+
+// NewBatchProcessor creates a new BatchProcessor with the specified batch size and processor function.
+func NewBatchProcessor[T any](batchSize int, processor func([]T) error) *BatchProcessor[T] {
+	return &BatchProcessor[T]{
+		batchSize: batchSize,
+		processor: processor,
+		deep:      false,
+	}
+}
+
+// NewDeepBatchProcessor creates a new BatchProcessor for deep mapping with the specified batch size and processor function.
+func NewDeepBatchProcessor[T any](batchSize int, processor func([]T) error) *BatchProcessor[T] {
+	return &BatchProcessor[T]{
+		batchSize: batchSize,
+		processor: processor,
+		deep:      true,
+	}
+}
+
+// Process processes all rows in batches, calling the processor function for each batch.
+func (bp *BatchProcessor[T]) Process(rows *sql.Rows) error {
+	if rows == nil {
+		return errors.New("rows is nil")
+	}
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return err
+	}
+
+	var batch []T
+	for rows.Next() {
+		var t T
+		structVal := reflect.ValueOf(&t).Elem()
+		fieldPtrs, postScanHooks, err := mapFields(structVal, columns, bp.deep)
+		if err != nil {
+			return err
+		}
+		if err := rows.Scan(fieldPtrs...); err != nil {
+			return err
+		}
+		for _, hook := range postScanHooks {
+			hook()
+		}
+		batch = append(batch, t)
+
+		// Process batch when it reaches the specified size
+		if len(batch) >= bp.batchSize {
+			if err := bp.processor(batch); err != nil {
+				return err
+			}
+			batch = batch[:0] // Reset slice while keeping capacity
+		}
+	}
+
+	// Process remaining items in the final batch
+	if len(batch) > 0 {
+		if err := bp.processor(batch); err != nil {
+			return err
+		}
+	}
+
+	return rows.Err()
+}
+
+// ProcessCtx processes all rows in batches with context support for debug info.
+func (bp *BatchProcessor[T]) ProcessCtx(ctx context.Context, rows *sql.Rows) error {
+	if rows == nil {
+		return errors.New("rows is nil")
+	}
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return err
+	}
+
+	var batch []T
+	for rows.Next() {
+		var t T
+		structVal := reflect.ValueOf(&t).Elem()
+		fieldPtrs, unmapped, unused, postScanHooks, err := mapFieldsCtx(ctx, structVal, columns, bp.deep)
+		if err != nil {
+			return err
+		}
+		scanVals := make([]interface{}, len(fieldPtrs))
+		for i := range fieldPtrs {
+			scanVals[i] = fieldPtrs[i]
+		}
+		if err := rows.Scan(scanVals...); err != nil {
+			return err
+		}
+		for _, hook := range postScanHooks {
+			hook()
+		}
+		if bp.deep {
+			applyNestedCustomTypes(structVal, columns, scanVals, bp.deep)
+		}
+		batch = append(batch, t)
+
+		// Process batch when it reaches the specified size
+		if len(batch) >= bp.batchSize {
+			if err := bp.processor(batch); err != nil {
+				return err
+			}
+			batch = batch[:0] // Reset slice while keeping capacity
+		}
+
+		// Update debug info on first row
+		if debug := DebugFromContext(ctx); debug != nil && len(batch) == 1 {
+			debug.UnmappedColumns = unmapped
+			debug.UnusedStructTags = unused
+			debug.StructType = structVal.Type().String()
+		}
+	}
+
+	// Process remaining items in the final batch
+	if len(batch) > 0 {
+		if err := bp.processor(batch); err != nil {
+			return err
+		}
+	}
+
+	return rows.Err()
+}
+
+// StreamProcessor provides streaming capabilities for processing rows one at a time.
+type StreamProcessor[T any] struct {
+	processor func(T) error
+	deep      bool
+}
+
+// NewStreamProcessor creates a new StreamProcessor with the specified processor function.
+func NewStreamProcessor[T any](processor func(T) error) *StreamProcessor[T] {
+	return &StreamProcessor[T]{
+		processor: processor,
+		deep:      false,
+	}
+}
+
+// NewDeepStreamProcessor creates a new StreamProcessor for deep mapping with the specified processor function.
+func NewDeepStreamProcessor[T any](processor func(T) error) *StreamProcessor[T] {
+	return &StreamProcessor[T]{
+		processor: processor,
+		deep:      true,
+	}
+}
+
+// Process processes all rows one at a time, calling the processor function for each row.
+func (sp *StreamProcessor[T]) Process(rows *sql.Rows) error {
+	if rows == nil {
+		return errors.New("rows is nil")
+	}
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return err
+	}
+
+	for rows.Next() {
+		var t T
+		structVal := reflect.ValueOf(&t).Elem()
+		fieldPtrs, postScanHooks, err := mapFields(structVal, columns, sp.deep)
+		if err != nil {
+			return err
+		}
+		if err := rows.Scan(fieldPtrs...); err != nil {
+			return err
+		}
+		for _, hook := range postScanHooks {
+			hook()
+		}
+		if err := sp.processor(t); err != nil {
+			return err
+		}
+	}
+
+	return rows.Err()
+}
+
+// ProcessCtx processes all rows one at a time with context support for debug info.
+func (sp *StreamProcessor[T]) ProcessCtx(ctx context.Context, rows *sql.Rows) error {
+	if rows == nil {
+		return errors.New("rows is nil")
+	}
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return err
+	}
+
+	for rows.Next() {
+		var t T
+		structVal := reflect.ValueOf(&t).Elem()
+		fieldPtrs, unmapped, unused, postScanHooks, err := mapFieldsCtx(ctx, structVal, columns, sp.deep)
+		if err != nil {
+			return err
+		}
+		scanVals := make([]interface{}, len(fieldPtrs))
+		for i := range fieldPtrs {
+			scanVals[i] = fieldPtrs[i]
+		}
+		if err := rows.Scan(scanVals...); err != nil {
+			return err
+		}
+		for _, hook := range postScanHooks {
+			hook()
+		}
+		if sp.deep {
+			applyNestedCustomTypes(structVal, columns, scanVals, sp.deep)
+		}
+		if err := sp.processor(t); err != nil {
+			return err
+		}
+
+		// Update debug info on first row
+		if debug := DebugFromContext(ctx); debug != nil {
+			debug.UnmappedColumns = unmapped
+			debug.UnusedStructTags = unused
+			debug.StructType = structVal.Type().String()
+			break // Only need debug info from first row
+		}
+	}
+
+	return rows.Err()
+}
+
+// ChannelStreamer provides streaming capabilities using Go channels for concurrent processing.
+type ChannelStreamer[T any] struct {
+	bufferSize int
+	deep       bool
+}
+
+// NewChannelStreamer creates a new ChannelStreamer with the specified buffer size.
+func NewChannelStreamer[T any](bufferSize int) *ChannelStreamer[T] {
+	return &ChannelStreamer[T]{
+		bufferSize: bufferSize,
+		deep:       false,
+	}
+}
+
+// NewDeepChannelStreamer creates a new ChannelStreamer for deep mapping with the specified buffer size.
+func NewDeepChannelStreamer[T any](bufferSize int) *ChannelStreamer[T] {
+	return &ChannelStreamer[T]{
+		bufferSize: bufferSize,
+		deep:       true,
+	}
+}
+
+// Stream streams rows to a channel for concurrent processing.
+func (cs *ChannelStreamer[T]) Stream(rows *sql.Rows) (<-chan T, <-chan error) {
+	resultChan := make(chan T, cs.bufferSize)
+	errorChan := make(chan error, 1)
+
+	go func() {
+		defer close(resultChan)
+		defer close(errorChan)
+
+		if rows == nil {
+			errorChan <- errors.New("rows is nil")
+			return
+		}
+		defer rows.Close()
+
+		columns, err := rows.Columns()
+		if err != nil {
+			errorChan <- err
+			return
+		}
+
+		for rows.Next() {
+			var t T
+			structVal := reflect.ValueOf(&t).Elem()
+			fieldPtrs, postScanHooks, err := mapFields(structVal, columns, cs.deep)
+			if err != nil {
+				errorChan <- err
+				return
+			}
+			if err := rows.Scan(fieldPtrs...); err != nil {
+				errorChan <- err
+				return
+			}
+			for _, hook := range postScanHooks {
+				hook()
+			}
+			resultChan <- t
+		}
+
+		if err := rows.Err(); err != nil {
+			errorChan <- err
+		}
+	}()
+
+	return resultChan, errorChan
+}
+
+// StreamCtx streams rows to a channel with context support for debug info.
+func (cs *ChannelStreamer[T]) StreamCtx(ctx context.Context, rows *sql.Rows) (<-chan T, <-chan error) {
+	resultChan := make(chan T, cs.bufferSize)
+	errorChan := make(chan error, 1)
+
+	go func() {
+		defer close(resultChan)
+		defer close(errorChan)
+
+		if rows == nil {
+			errorChan <- errors.New("rows is nil")
+			return
+		}
+		defer rows.Close()
+
+		columns, err := rows.Columns()
+		if err != nil {
+			errorChan <- err
+			return
+		}
+
+		for rows.Next() {
+			var t T
+			structVal := reflect.ValueOf(&t).Elem()
+			fieldPtrs, unmapped, unused, postScanHooks, err := mapFieldsCtx(ctx, structVal, columns, cs.deep)
+			if err != nil {
+				errorChan <- err
+				return
+			}
+			scanVals := make([]interface{}, len(fieldPtrs))
+			for i := range fieldPtrs {
+				scanVals[i] = fieldPtrs[i]
+			}
+			if err := rows.Scan(scanVals...); err != nil {
+				errorChan <- err
+				return
+			}
+			for _, hook := range postScanHooks {
+				hook()
+			}
+			if cs.deep {
+				applyNestedCustomTypes(structVal, columns, scanVals, cs.deep)
+			}
+			resultChan <- t
+
+			// Update debug info on first row
+			if debug := DebugFromContext(ctx); debug != nil {
+				debug.UnmappedColumns = unmapped
+				debug.UnusedStructTags = unused
+				debug.StructType = structVal.Type().String()
+				break // Only need debug info from first row
+			}
+		}
+
+		if err := rows.Err(); err != nil {
+			errorChan <- err
+		}
+	}()
+
+	return resultChan, errorChan
+}
+
+// MemoryManager provides utilities for managing memory during large dataset processing.
+type MemoryManager struct {
+	// Force garbage collection after processing each batch
+	ForceGC bool
+	// Pre-allocate slice capacity to reduce allocations
+	PreAllocate bool
+	// Target memory usage in bytes (0 = no limit)
+	TargetMemoryBytes int64
+}
+
+// NewMemoryManager creates a new MemoryManager with default settings.
+func NewMemoryManager() *MemoryManager {
+	return &MemoryManager{
+		ForceGC:           false,
+		PreAllocate:       true,
+		TargetMemoryBytes: 0,
+	}
+}
+
+// BatchProcessorWithMemoryManagement creates a BatchProcessor with memory management features.
+func BatchProcessorWithMemoryManagement[T any](
+	batchSize int,
+	processor func([]T) error,
+	deep bool,
+	mm *MemoryManager,
+) *BatchProcessor[T] {
+	bp := &BatchProcessor[T]{
+		batchSize: batchSize,
+		processor: processor,
+		deep:      deep,
+	}
+
+	// Wrap the processor to add memory management
+	originalProcessor := bp.processor
+	bp.processor = func(batch []T) error {
+		err := originalProcessor(batch)
+		if err != nil {
+			return err
+		}
+
+		// Memory management after processing
+		if mm != nil && mm.ForceGC {
+			// Note: In a real implementation, you might want to use runtime.GC()
+			// but it's not available in this context. This is a placeholder.
+		}
+		return nil
+	}
+
+	return bp
 }

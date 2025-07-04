@@ -507,3 +507,378 @@ func BenchmarkFillDeep_Join(b *testing.B) {
 		}
 	}
 }
+
+// TestBatchProcessor_Simple tests batch processing with simple mapping
+func TestBatchProcessor_Simple(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert more test data
+	for i := 0; i < 100; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	var processedBatches [][]User
+	var totalProcessed int
+
+	batchProcessor := NewBatchProcessor[User](10, func(batch []User) error {
+		processedBatches = append(processedBatches, append([]User{}, batch...))
+		totalProcessed += len(batch)
+		return nil
+	})
+
+	err = batchProcessor.Process(rows)
+	if err != nil {
+		t.Fatalf("batch processing failed: %v", err)
+	}
+
+	// Should have processed all users (102 total: 2 original + 100 new)
+	if totalProcessed != 102 {
+		t.Errorf("expected 102 users processed, got %d", totalProcessed)
+	}
+
+	// Should have multiple batches
+	if len(processedBatches) < 10 {
+		t.Errorf("expected at least 10 batches, got %d", len(processedBatches))
+	}
+
+	// Each batch should be at most 10 items (except possibly the last one)
+	for i, batch := range processedBatches {
+		if i < len(processedBatches)-1 && len(batch) != 10 {
+			t.Errorf("batch %d should have 10 items, got %d", i, len(batch))
+		}
+	}
+}
+
+// TestBatchProcessor_Deep tests batch processing with deep mapping
+func TestBatchProcessor_Deep(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert more test data
+	for i := 0; i < 50; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`
+		SELECT u.id as user_id, u.name as user_name, a.id as address_id, a.street as address_street, a.zip as address_zip, a.city as address_City
+		FROM users u
+		JOIN addresses a ON u.address_id = a.id
+		ORDER BY u.id
+	`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	var processedBatches [][]User
+	var totalProcessed int
+
+	batchProcessor := NewDeepBatchProcessor[User](5, func(batch []User) error {
+		processedBatches = append(processedBatches, append([]User{}, batch...))
+		totalProcessed += len(batch)
+		return nil
+	})
+
+	err = batchProcessor.Process(rows)
+	if err != nil {
+		t.Fatalf("deep batch processing failed: %v", err)
+	}
+
+	// Should have processed all users (52 total: 2 original + 50 new)
+	if totalProcessed != 52 {
+		t.Errorf("expected 52 users processed, got %d", totalProcessed)
+	}
+
+	// Verify nested structs are properly populated
+	for _, batch := range processedBatches {
+		for _, user := range batch {
+			if user.Address.ID.Int64 == 0 {
+				t.Errorf("user %d has no address ID", user.ID.Int64)
+			}
+			if user.Address.Street == "" {
+				t.Errorf("user %d has no address street", user.ID.Int64)
+			}
+		}
+	}
+}
+
+// TestStreamProcessor_Simple tests streaming processing with simple mapping
+func TestStreamProcessor_Simple(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert more test data
+	for i := 0; i < 50; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	var processedUsers []User
+	var totalProcessed int
+
+	streamProcessor := NewStreamProcessor[User](func(user User) error {
+		processedUsers = append(processedUsers, user)
+		totalProcessed++
+		return nil
+	})
+
+	err = streamProcessor.Process(rows)
+	if err != nil {
+		t.Fatalf("stream processing failed: %v", err)
+	}
+
+	// Should have processed all users (52 total: 2 original + 50 new)
+	if totalProcessed != 52 {
+		t.Errorf("expected 52 users processed, got %d", totalProcessed)
+	}
+
+	if len(processedUsers) != 52 {
+		t.Errorf("expected 52 users in slice, got %d", len(processedUsers))
+	}
+}
+
+// TestChannelStreamer_Simple tests channel streaming with simple mapping
+func TestChannelStreamer_Simple(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert more test data
+	for i := 0; i < 30; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	streamer := NewChannelStreamer[User](5)
+	resultChan, errorChan := streamer.Stream(rows)
+
+	var processedUsers []User
+	var totalProcessed int
+
+	// Process results from channel
+	for user := range resultChan {
+		processedUsers = append(processedUsers, user)
+		totalProcessed++
+	}
+
+	// Check for errors
+	select {
+	case err := <-errorChan:
+		if err != nil {
+			t.Fatalf("streaming failed: %v", err)
+		}
+	default:
+	}
+
+	// Should have processed all users (32 total: 2 original + 30 new)
+	if totalProcessed != 32 {
+		t.Errorf("expected 32 users processed, got %d", totalProcessed)
+	}
+
+	if len(processedUsers) != 32 {
+		t.Errorf("expected 32 users in slice, got %d", len(processedUsers))
+	}
+}
+
+// TestChannelStreamer_Deep tests channel streaming with deep mapping
+func TestChannelStreamer_Deep(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert more test data
+	for i := 0; i < 20; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`
+		SELECT u.id as user_id, u.name as user_name, a.id as address_id, a.street as address_street, a.zip as address_zip, a.city as address_City
+		FROM users u
+		JOIN addresses a ON u.address_id = a.id
+		ORDER BY u.id
+	`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	streamer := NewDeepChannelStreamer[User](3)
+	resultChan, errorChan := streamer.Stream(rows)
+
+	var processedUsers []User
+	var totalProcessed int
+
+	// Process results from channel
+	for user := range resultChan {
+		processedUsers = append(processedUsers, user)
+		totalProcessed++
+	}
+
+	// Check for errors
+	select {
+	case err := <-errorChan:
+		if err != nil {
+			t.Fatalf("deep streaming failed: %v", err)
+		}
+	default:
+	}
+
+	// Should have processed all users (22 total: 2 original + 20 new)
+	if totalProcessed != 22 {
+		t.Errorf("expected 22 users processed, got %d", totalProcessed)
+	}
+
+	// Verify nested structs are properly populated
+	for _, user := range processedUsers {
+		if user.Address.ID.Int64 == 0 {
+			t.Errorf("user %d has no address ID", user.ID.Int64)
+		}
+		if user.Address.Street == "" {
+			t.Errorf("user %d has no address street", user.ID.Int64)
+		}
+	}
+}
+
+// TestBatchProcessorWithMemoryManagement tests batch processing with memory management
+func TestBatchProcessorWithMemoryManagement(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Insert more test data
+	for i := 0; i < 100; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+
+	var processedBatches [][]User
+	var totalProcessed int
+
+	mm := NewMemoryManager()
+	mm.ForceGC = true
+	mm.PreAllocate = true
+
+	batchProcessor := BatchProcessorWithMemoryManagement[User](10, func(batch []User) error {
+		processedBatches = append(processedBatches, append([]User{}, batch...))
+		totalProcessed += len(batch)
+		return nil
+	}, false, mm)
+
+	err = batchProcessor.Process(rows)
+	if err != nil {
+		t.Fatalf("batch processing with memory management failed: %v", err)
+	}
+
+	// Should have processed all users (102 total: 2 original + 100 new)
+	if totalProcessed != 102 {
+		t.Errorf("expected 102 users processed, got %d", totalProcessed)
+	}
+}
+
+// BenchmarkBatchProcessor_Simple benchmarks batch processing performance
+func BenchmarkBatchProcessor_Simple(b *testing.B) {
+	db := setupTestDB(&testing.T{})
+	defer db.Close()
+
+	// Insert more rows for a meaningful benchmark
+	for i := 0; i < 10000; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users`)
+		if err != nil {
+			b.Fatalf("query failed: %v", err)
+		}
+
+		var totalProcessed int
+		batchProcessor := NewBatchProcessor[User](1000, func(batch []User) error {
+			totalProcessed += len(batch)
+			return nil
+		})
+
+		err = batchProcessor.Process(rows)
+		if err != nil {
+			b.Fatalf("batch processing failed: %v", err)
+		}
+	}
+}
+
+// BenchmarkStreamProcessor_Simple benchmarks streaming processing performance
+func BenchmarkStreamProcessor_Simple(b *testing.B) {
+	db := setupTestDB(&testing.T{})
+	defer db.Close()
+
+	// Insert more rows for a meaningful benchmark
+	for i := 0; i < 10000; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users`)
+		if err != nil {
+			b.Fatalf("query failed: %v", err)
+		}
+
+		var totalProcessed int
+		streamProcessor := NewStreamProcessor[User](func(user User) error {
+			totalProcessed++
+			return nil
+		})
+
+		err = streamProcessor.Process(rows)
+		if err != nil {
+			b.Fatalf("stream processing failed: %v", err)
+		}
+	}
+}
+
+// BenchmarkChannelStreamer_Simple benchmarks channel streaming performance
+func BenchmarkChannelStreamer_Simple(b *testing.B) {
+	db := setupTestDB(&testing.T{})
+	defer db.Close()
+
+	// Insert more rows for a meaningful benchmark
+	for i := 0; i < 10000; i++ {
+		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users`)
+		if err != nil {
+			b.Fatalf("query failed: %v", err)
+		}
+
+		streamer := NewChannelStreamer[User](100)
+		resultChan, errorChan := streamer.Stream(rows)
+
+		var totalProcessed int
+		for range resultChan {
+			totalProcessed++
+		}
+
+		select {
+		case err := <-errorChan:
+			if err != nil {
+				b.Fatalf("streaming failed: %v", err)
+			}
+		default:
+		}
+	}
+}
