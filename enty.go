@@ -108,6 +108,166 @@ func (c *Collection[T]) BatchMemManaged(batchSize int, processor func([]T) error
 	return c.batchProcess(batchSize, processor)
 }
 
+// Stream processes rows one at a time using the provided processor function.
+func (c *Collection[T]) Stream(processor func(T) error) error {
+	if c.err != nil {
+		return c.err
+	}
+
+	if c.ctx != context.Background() {
+		return c.streamCtx(processor)
+	}
+	return c.stream(processor)
+}
+
+// StreamToChannel streams rows to a channel for concurrent processing.
+func (c *Collection[T]) StreamToChannel(bufferSize int) (<-chan T, <-chan error) {
+	if c.err != nil {
+		errorChan := make(chan error, 1)
+		errorChan <- c.err
+		close(errorChan)
+		return make(chan T), errorChan
+	}
+
+	if c.ctx != context.Background() {
+		return c.streamToChannelCtx(bufferSize)
+	}
+	return c.streamToChannel(bufferSize)
+}
+
+// WithMemoryManagement configures memory management for the collection.
+func (c *Collection[T]) WithMemoryManagement(mm *MemoryManager) *Collection[T] {
+	c.memoryManager = mm
+	return c
+}
+
+// GetDebugInfo returns debug information if debug was enabled for this collection.
+func (c *Collection[T]) GetDebugInfo() *DebugInfo {
+	return debugFromContext(c.ctx)
+}
+
+// RowIter provides an iterator for mapping sql.Rows to T using struct tags.
+type RowIter[T any] struct {
+	rows    *sql.Rows
+	deep    bool
+	columns []string
+	val     T
+	err     error
+}
+
+// Next advances the iterator and prepares the next value. Returns false if no more rows or error.
+func (it *RowIter[T]) Next() bool {
+	if it.rows == nil {
+		return false
+	}
+	if !it.rows.Next() {
+		return false
+	}
+	var t T
+	structVal := reflect.ValueOf(&t).Elem()
+	fieldPtrs, postScanHooks, err := mapFields(structVal, it.columns, it.deep)
+	if err != nil {
+		it.err = err
+		return false
+	}
+	if err := it.rows.Scan(fieldPtrs...); err != nil {
+		it.err = err
+		return false
+	}
+	// Execute post-scan hooks for custom types
+	for _, hook := range postScanHooks {
+		hook()
+	}
+	it.val = t
+	return true
+}
+
+// Value returns the current value. Call after Next() returns true.
+func (it *RowIter[T]) Value() T {
+	return it.val
+}
+
+// Err returns the first error encountered by the iterator.
+func (it *RowIter[T]) Err() error {
+	return it.err
+}
+
+func fillAllInternal[T any](rows *sql.Rows, deep bool) ([]T, error) {
+	if rows == nil {
+		return nil, errors.New("rows is nil")
+	}
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+
+	var results []T
+	for rows.Next() {
+		var t T
+		structVal := reflect.ValueOf(&t).Elem()
+		fieldPtrs, postScanHooks, err := mapFields(structVal, columns, deep)
+		if err != nil {
+			return nil, err
+		}
+		if err := rows.Scan(fieldPtrs...); err != nil {
+			return nil, err
+		}
+		for _, hook := range postScanHooks {
+			hook()
+		}
+		results = append(results, t)
+	}
+	return results, rows.Err()
+}
+
+// fillAllInternalCtx is like fillAllInternal but supports context-based debug info.
+func fillAllInternalCtx[T any](ctx context.Context, rows *sql.Rows, deep bool) ([]T, error) {
+	if rows == nil {
+		return nil, errors.New("rows is nil")
+	}
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+
+	var results []T
+	for rows.Next() {
+		var t T
+		structVal := reflect.ValueOf(&t).Elem()
+		fieldPtrs, unmapped, unused, postScanHooks, err := mapFieldsCtx(ctx, structVal, columns, deep)
+		if err != nil {
+			return nil, err
+		}
+		// Create a slice to hold the scanned values
+		scanVals := make([]interface{}, len(fieldPtrs))
+		for i := range fieldPtrs {
+			scanVals[i] = fieldPtrs[i]
+		}
+		if err := rows.Scan(scanVals...); err != nil {
+			return nil, err
+		}
+		// Execute post-scan hooks with access to scanned values
+		for _, hook := range postScanHooks {
+			hook()
+		}
+		// Handle nested custom types with access to scanned values
+		if deep {
+			applyNestedCustomTypes(structVal, columns, scanVals, deep)
+		}
+		results = append(results, t)
+		if debug := debugFromContext(ctx); debug != nil && len(results) == 1 {
+			debug.UnmappedColumns = unmapped
+			debug.UnusedStructTags = unused
+			debug.StructType = structVal.Type().String()
+		}
+	}
+	return results, rows.Err()
+}
+
 // batchProcess is the internal implementation for batch processing without context.
 func (c *Collection[T]) batchProcess(batchSize int, processor func([]T) error) error {
 	if c.rows == nil {
@@ -288,18 +448,6 @@ func (c *Collection[T]) batchProcessCtx(batchSize int, processor func([]T) error
 	return c.rows.Err()
 }
 
-// Stream processes rows one at a time using the provided processor function.
-func (c *Collection[T]) Stream(processor func(T) error) error {
-	if c.err != nil {
-		return c.err
-	}
-
-	if c.ctx != context.Background() {
-		return c.streamCtx(processor)
-	}
-	return c.stream(processor)
-}
-
 // stream is the internal implementation for streaming without context.
 func (c *Collection[T]) stream(processor func(T) error) error {
 	if c.rows == nil {
@@ -379,21 +527,6 @@ func (c *Collection[T]) streamCtx(processor func(T) error) error {
 	}
 
 	return c.rows.Err()
-}
-
-// StreamToChannel streams rows to a channel for concurrent processing.
-func (c *Collection[T]) StreamToChannel(bufferSize int) (<-chan T, <-chan error) {
-	if c.err != nil {
-		errorChan := make(chan error, 1)
-		errorChan <- c.err
-		close(errorChan)
-		return make(chan T), errorChan
-	}
-
-	if c.ctx != context.Background() {
-		return c.streamToChannelCtx(bufferSize)
-	}
-	return c.streamToChannel(bufferSize)
 }
 
 // streamToChannel is the internal implementation for channel streaming without context.
@@ -505,26 +638,6 @@ func (c *Collection[T]) streamToChannelCtx(bufferSize int) (<-chan T, <-chan err
 	return resultChan, errorChan
 }
 
-// WithMemoryManagement configures memory management for the collection.
-func (c *Collection[T]) WithMemoryManagement(mm *MemoryManager) *Collection[T] {
-	c.memoryManager = mm
-	return c
-}
-
-// GetDebugInfo returns debug information if debug was enabled for this collection.
-func (c *Collection[T]) GetDebugInfo() *DebugInfo {
-	return debugFromContext(c.ctx)
-}
-
-// RowIter provides an iterator for mapping sql.Rows to T using struct tags.
-type RowIter[T any] struct {
-	rows    *sql.Rows
-	deep    bool
-	columns []string
-	val     T
-	err     error
-}
-
 func newRowIter[T any](rows *sql.Rows, deep bool) (*RowIter[T], error) {
 	if rows == nil {
 		return nil, errors.New("rows is nil")
@@ -534,41 +647,4 @@ func newRowIter[T any](rows *sql.Rows, deep bool) (*RowIter[T], error) {
 		return nil, err
 	}
 	return &RowIter[T]{rows: rows, deep: deep, columns: columns}, nil
-}
-
-// Next advances the iterator and prepares the next value. Returns false if no more rows or error.
-func (it *RowIter[T]) Next() bool {
-	if it.rows == nil {
-		return false
-	}
-	if !it.rows.Next() {
-		return false
-	}
-	var t T
-	structVal := reflect.ValueOf(&t).Elem()
-	fieldPtrs, postScanHooks, err := mapFields(structVal, it.columns, it.deep)
-	if err != nil {
-		it.err = err
-		return false
-	}
-	if err := it.rows.Scan(fieldPtrs...); err != nil {
-		it.err = err
-		return false
-	}
-	// Execute post-scan hooks for custom types
-	for _, hook := range postScanHooks {
-		hook()
-	}
-	it.val = t
-	return true
-}
-
-// Value returns the current value. Call after Next() returns true.
-func (it *RowIter[T]) Value() T {
-	return it.val
-}
-
-// Err returns the first error encountered by the iterator.
-func (it *RowIter[T]) Err() error {
-	return it.err
 }

@@ -2,8 +2,6 @@ package enty
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -17,52 +15,6 @@ type ScanFromDB interface {
 // fieldMapCache caches field index paths for struct type, columns, and deep flag.
 var fieldMapCache sync.Map // map[string][][]int
 var dummy interface{}      // single dummy for unmatched columns
-
-// fillAllInternalCtx is like fillAllInternal but supports context-based debug info.
-func fillAllInternalCtx[T any](ctx context.Context, rows *sql.Rows, deep bool) ([]T, error) {
-	if rows == nil {
-		return nil, errors.New("rows is nil")
-	}
-	defer rows.Close()
-
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-
-	var results []T
-	for rows.Next() {
-		var t T
-		structVal := reflect.ValueOf(&t).Elem()
-		fieldPtrs, unmapped, unused, postScanHooks, err := mapFieldsCtx(ctx, structVal, columns, deep)
-		if err != nil {
-			return nil, err
-		}
-		// Create a slice to hold the scanned values
-		scanVals := make([]interface{}, len(fieldPtrs))
-		for i := range fieldPtrs {
-			scanVals[i] = fieldPtrs[i]
-		}
-		if err := rows.Scan(scanVals...); err != nil {
-			return nil, err
-		}
-		// Execute post-scan hooks with access to scanned values
-		for _, hook := range postScanHooks {
-			hook()
-		}
-		// Handle nested custom types with access to scanned values
-		if deep {
-			applyNestedCustomTypes(structVal, columns, scanVals, deep)
-		}
-		results = append(results, t)
-		if debug := debugFromContext(ctx); debug != nil && len(results) == 1 {
-			debug.UnmappedColumns = unmapped
-			debug.UnusedStructTags = unused
-			debug.StructType = structVal.Type().String()
-		}
-	}
-	return results, rows.Err()
-}
 
 // applyNestedCustomTypes applies ScanFromDB to custom types in nested structs.
 func applyNestedCustomTypes(val reflect.Value, columns []string, scanVals []interface{}, deep bool) {
@@ -297,11 +249,6 @@ func getFieldIndexMap(val reflect.Value, deep bool, prefix string) map[string][]
 	return fieldMap
 }
 
-// getFieldIndexMapWithJoin is now just a wrapper for getFieldIndexMap for compatibility
-func getFieldIndexMapWithJoin(val reflect.Value, deep bool, prefix string) map[string][]int {
-	return getFieldIndexMap(val, deep, prefix)
-}
-
 // mapFields returns a slice of pointers to the struct fields matching the columns.
 // If deep is true, it recursively matches nested structs using db tags.
 // It also returns a slice of post-scan hooks for ScanFromDB fields.
@@ -363,36 +310,6 @@ func isDeepField(val reflect.Value, indexPath []int) bool {
 	}
 	field := t.Field(indexPath[0])
 	return field.Tag.Get("enty") == "deep"
-}
-
-func fillAllInternal[T any](rows *sql.Rows, deep bool) ([]T, error) {
-	if rows == nil {
-		return nil, errors.New("rows is nil")
-	}
-	defer rows.Close()
-
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-
-	var results []T
-	for rows.Next() {
-		var t T
-		structVal := reflect.ValueOf(&t).Elem()
-		fieldPtrs, postScanHooks, err := mapFields(structVal, columns, deep)
-		if err != nil {
-			return nil, err
-		}
-		if err := rows.Scan(fieldPtrs...); err != nil {
-			return nil, err
-		}
-		for _, hook := range postScanHooks {
-			hook()
-		}
-		results = append(results, t)
-	}
-	return results, rows.Err()
 }
 
 // cacheKey is a helper function to generate a unique key for caching field index maps.
