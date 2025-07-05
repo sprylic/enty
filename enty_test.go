@@ -65,12 +65,12 @@ func setupTestDB(t *testing.T) *sql.DB {
 		t.Fatalf("failed to open db: %v", err)
 	}
 	_, err = db.Exec(`
-		CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, address_id INTEGER);
-		CREATE TABLE addresses (id INTEGER PRIMARY KEY, street TEXT, zip TEXT, city TEXT, state_id INTEGER);
-		CREATE TABLE states (id INTEGER PRIMARY KEY, name TEXT);
-		INSERT INTO states (id, name) VALUES (100, 'CA'), (200, 'NY');
-		INSERT INTO addresses (id, street, zip, city, state_id) VALUES (1, 'Main St', '12345', 'Springfield', 100), (2, 'Second St', '67890', 'Shelbyville', 200);
-		INSERT INTO users (id, name, address_id) VALUES (10, 'Alice', 1), (20, 'Bob', 2);
+		CREATE TABLE users (user_id INTEGER PRIMARY KEY, user_name TEXT, address_id INTEGER);
+		CREATE TABLE addresses (address_id INTEGER PRIMARY KEY, address_street TEXT, address_zip TEXT, address_city TEXT, state_id INTEGER);
+		CREATE TABLE states (state_id INTEGER PRIMARY KEY, state_name TEXT);
+		INSERT INTO states (state_id, state_name) VALUES (100, 'CA'), (200, 'NY');
+		INSERT INTO addresses (address_id, address_street, address_zip, address_city, state_id) VALUES (1, 'Main St', '12345', 'Springfield', 100), (2, 'Second St', '67890', 'Shelbyville', 200);
+		INSERT INTO users (user_id, user_name, address_id) VALUES (10, 'Alice', 1), (20, 'Bob', 2);
 	`)
 	if err != nil {
 		t.Fatalf("failed to setup schema: %v", err)
@@ -85,10 +85,10 @@ func TestNewCollection_Simple(t *testing.T) {
 
 	// Insert more test data
 	for i := 0; i < 100; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -111,14 +111,14 @@ func TestNewDeepCollection_Deep(t *testing.T) {
 
 	// Insert more test data
 	for i := 0; i < 50; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
 	rows, err := db.Query(`
-		SELECT u.id as user_id, u.name as user_name, a.id as address_id, a.street as address_street, a.zip as address_zip, a.city as address_City
+		SELECT u.user_id, u.user_name, a.address_id, a.address_street, a.address_zip, a.address_city
 		FROM users u
-		JOIN addresses a ON u.address_id = a.id
-		ORDER BY u.id
+		JOIN addresses a ON u.address_id = a.address_id
+		ORDER BY u.user_id
 	`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
@@ -152,10 +152,10 @@ func TestCollection_GetIterator(t *testing.T) {
 
 	// Insert more test data
 	for i := 0; i < 50; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -186,10 +186,10 @@ func TestCollection_BatchProcess(t *testing.T) {
 
 	// Insert more test data
 	for i := 0; i < 100; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -226,10 +226,10 @@ func TestCollection_Stream(t *testing.T) {
 
 	// Insert more test data
 	for i := 0; i < 50; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -265,10 +265,10 @@ func TestCollection_StreamToChannel(t *testing.T) {
 
 	// Insert more test data
 	for i := 0; i < 30; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -309,7 +309,7 @@ func TestCollection_WithContext(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users WHERE id = 10`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users WHERE user_id = 10`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -334,7 +334,7 @@ func TestCollection_WithDebug(t *testing.T) {
 	defer db.Close()
 
 	// Add a column that does not map to any struct field
-	rows, err := db.Query(`SELECT id as user_id, name as user_name, 123 as extra_column FROM users WHERE id = 10`)
+	rows, err := db.Query(`SELECT user_id, user_name, 123 as extra_column FROM users WHERE user_id = 10`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -362,10 +362,10 @@ func TestCollection_DeepWithDebug(t *testing.T) {
 
 	// Query missing a struct tag (e.g., omit address_zip)
 	rows, err := db.Query(`
-		SELECT u.id as user_id, u.name as user_name, a.id as address_id, a.street as address_street, a.city as address_City
+		SELECT u.user_id, u.user_name, a.address_id, a.address_street, a.address_city
 		FROM users u
-		JOIN addresses a ON u.address_id = a.id
-		WHERE u.id = 10
+		JOIN addresses a ON u.address_id = a.address_id
+		WHERE u.user_id = 10
 	`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
@@ -398,7 +398,7 @@ func TestCollection_MethodChaining(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users WHERE id = 10`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users WHERE user_id = 10`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -433,12 +433,12 @@ func BenchmarkNewCollection_GetCollection(b *testing.B) {
 
 	// Insert more rows for a meaningful benchmark
 	for i := 0; i < 10000; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users`)
+		rows, err := db.Query(`SELECT user_id, user_name FROM users`)
 		if err != nil {
 			b.Fatalf("query failed: %v", err)
 		}
@@ -458,12 +458,12 @@ func BenchmarkNewCollection_BatchProcess(b *testing.B) {
 
 	// Insert more rows for a meaningful benchmark
 	for i := 0; i < 10000; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users`)
+		rows, err := db.Query(`SELECT user_id, user_name FROM users`)
 		if err != nil {
 			b.Fatalf("query failed: %v", err)
 		}
@@ -487,14 +487,14 @@ func BenchmarkNewCollection_Stream(b *testing.B) {
 
 	// Insert benchmark data
 	for i := 0; i < 1000; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
 	b.ResetTimer()
 	b.ReportAllocs()
 
 	for i := 0; i < b.N; i++ {
-		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+		rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 		if err != nil {
 			b.Fatalf("query failed: %v", err)
 		}
@@ -776,10 +776,10 @@ func TestCollection_WithMemoryManagement(t *testing.T) {
 
 	// Insert test data
 	for i := 0; i < 50; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -829,10 +829,10 @@ func TestCollection_WithDynamicBatchSize(t *testing.T) {
 
 	// Insert test data
 	for i := 0; i < 100; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -936,7 +936,7 @@ func setupBenchmarkDB(b *testing.B) *sql.DB {
 		CREATE TABLE states (id INTEGER PRIMARY KEY, name TEXT);
 		INSERT INTO states (id, name) VALUES (100, 'CA'), (200, 'NY');
 		INSERT INTO addresses (id, street, zip, city, state_id) VALUES (1, 'Main St', '12345', 'Springfield', 100), (2, 'Second St', '67890', 'Shelbyville', 200);
-		INSERT INTO users (id, name, address_id) VALUES (10, 'Alice', 1), (20, 'Bob', 2);
+		INSERT INTO users (user_id, user_name, address_id) VALUES (10, 'Alice', 1), (20, 'Bob', 2);
 	`)
 	if err != nil {
 		b.Fatalf("failed to setup schema: %v", err)
@@ -951,7 +951,7 @@ func BenchmarkMemoryManager(b *testing.B) {
 
 	// Insert benchmark data
 	for i := 0; i < 1000; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
 	// Configure memory manager
@@ -963,7 +963,7 @@ func BenchmarkMemoryManager(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+		rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 		if err != nil {
 			b.Fatalf("query failed: %v", err)
 		}
@@ -989,10 +989,10 @@ func TestCollection_BatchMemManaged(t *testing.T) {
 
 	// Insert test data
 	for i := 0; i < 50; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -1047,7 +1047,7 @@ func TestCollection_BatchMemManaged_NilMemoryManager(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -1075,7 +1075,7 @@ func BenchmarkNewCollection_BatchMemManaged(b *testing.B) {
 
 	// Insert benchmark data
 	for i := 0; i < 1000; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
 	// Configure memory manager for benchmarking
@@ -1089,7 +1089,7 @@ func BenchmarkNewCollection_BatchMemManaged(b *testing.B) {
 	b.ReportAllocs()
 
 	for i := 0; i < b.N; i++ {
-		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+		rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 		if err != nil {
 			b.Fatalf("query failed: %v", err)
 		}
@@ -1114,14 +1114,14 @@ func BenchmarkNewCollection_GetIterator(b *testing.B) {
 
 	// Insert benchmark data
 	for i := 0; i < 1000; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
 	b.ResetTimer()
 	b.ReportAllocs()
 
 	for i := 0; i < b.N; i++ {
-		rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+		rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 		if err != nil {
 			b.Fatalf("query failed: %v", err)
 		}
@@ -1150,10 +1150,10 @@ func TestCustomTypes_GetCollection(t *testing.T) {
 
 	// Insert test data with custom ID values
 	for i := 0; i < 10; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 100+i, fmt.Sprintf("CustomUser%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 100+i, fmt.Sprintf("CustomUser%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -1188,15 +1188,15 @@ func TestCustomTypes_DeepMapping(t *testing.T) {
 
 	// Insert test data
 	for i := 0; i < 5; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 200+i, fmt.Sprintf("DeepUser%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 200+i, fmt.Sprintf("DeepUser%d", i), 1+(i%2))
 	}
 
 	rows, err := db.Query(`
-		SELECT u.id as user_id, u.name as user_name, 
-		       a.id as address_id, a.street as address_street
+		SELECT u.user_id, u.user_name, 
+		       a.address_id, a.address_street
 		FROM users u
-		JOIN addresses a ON u.address_id = a.id
-		ORDER BY u.id
+		JOIN addresses a ON u.address_id = a.address_id
+		ORDER BY u.user_id
 	`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
@@ -1238,10 +1238,10 @@ func TestCustomTypes_BatchProcess(t *testing.T) {
 
 	// Insert test data
 	for i := 0; i < 20; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 300+i, fmt.Sprintf("BatchUser%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 300+i, fmt.Sprintf("BatchUser%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -1284,10 +1284,10 @@ func TestCustomTypes_Stream(t *testing.T) {
 
 	// Insert test data
 	for i := 0; i < 15; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 400+i, fmt.Sprintf("StreamUser%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 400+i, fmt.Sprintf("StreamUser%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -1328,10 +1328,10 @@ func TestCustomTypes_GetIterator(t *testing.T) {
 
 	// Insert test data
 	for i := 0; i < 12; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 500+i, fmt.Sprintf("IterUser%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 500+i, fmt.Sprintf("IterUser%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -1374,10 +1374,10 @@ func TestCustomTypes_BatchMemManaged(t *testing.T) {
 
 	// Insert test data
 	for i := 0; i < 25; i++ {
-		db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 600+i, fmt.Sprintf("MemUser%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 600+i, fmt.Sprintf("MemUser%d", i), 1+(i%2))
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -1437,7 +1437,7 @@ func TestAliasTagAsColumnName(t *testing.T) {
 		Name string        `db:"user_name"`
 	}
 
-	rows, err := db.Query(`SELECT id as user_id, name as user_name FROM users ORDER BY id`)
+	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -1458,13 +1458,13 @@ func TestAliasOverridesDBTag(t *testing.T) {
 	defer db.Close()
 
 	// Insert a row with different values for user_id and user_id_alias
-	_, err := db.Exec(`INSERT INTO users (id, name, address_id) VALUES (?, ?, ?)`, 999, "AliasUser", 1)
+	_, err := db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 999, "AliasUser", 1)
 	if err != nil {
 		t.Fatalf("failed to insert test row: %v", err)
 	}
 
 	// Use a query that aliases the id column as both user_id and user_id_alias
-	rows, err := db.Query(`SELECT id as user_id, id+1000 as user_id_alias, name as user_name FROM users WHERE id = 999`)
+	rows, err := db.Query(`SELECT user_id, user_id+1000 as user_id_alias, user_name FROM users WHERE user_id = 999`)
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
@@ -1487,5 +1487,131 @@ func TestAliasOverridesDBTag(t *testing.T) {
 	}
 	if users[0].Name != "AliasUser" {
 		t.Errorf("expected Name to be AliasUser, got %s", users[0].Name)
+	}
+}
+
+// TestNewEntity tests the NewEntity function for single row scanning
+func TestNewEntity(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Test simple entity scanning
+	row := db.QueryRow(`SELECT user_id, user_name FROM users WHERE user_id = 10`)
+	user, err := NewEntity[User](row, []string{"user_id", "user_name"})
+	if err != nil {
+		t.Fatalf("NewEntity failed: %v", err)
+	}
+
+	if user == nil {
+		t.Fatal("expected user to be non-nil")
+	}
+
+	if user.ID.Int64 != 10 {
+		t.Errorf("expected user ID to be 10, got %d", user.ID.Int64)
+	}
+
+	if user.Name != "Alice" {
+		t.Errorf("expected user name to be Alice, got %s", user.Name)
+	}
+}
+
+// TestNewDeepEntity tests the NewDeepEntity function for single row scanning with joins
+func TestNewDeepEntity(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	// Test deep entity scanning with joins
+	row := db.QueryRow(`
+		SELECT u.user_id, u.user_name, 
+		       a.address_id, a.address_street, a.address_zip, a.address_city
+		FROM users u
+		JOIN addresses a ON u.address_id = a.address_id
+		WHERE u.user_id = 10
+	`)
+	user, err := NewDeepEntity[User](row, []string{"user_id", "user_name", "address_id", "address_street", "address_zip", "address_City"})
+	if err != nil {
+		t.Fatalf("NewDeepEntity failed: %v", err)
+	}
+
+	if user == nil {
+		t.Fatal("expected user to be non-nil")
+	}
+
+	if user.ID.Int64 != 10 {
+		t.Errorf("expected user ID to be 10, got %d", user.ID.Int64)
+	}
+
+	if user.Name != "Alice" {
+		t.Errorf("expected user name to be Alice, got %s", user.Name)
+	}
+
+	if user.Address.ID.Int64 != 1 {
+		t.Errorf("expected address ID to be 1, got %d", user.Address.ID.Int64)
+	}
+
+	if user.Address.Street != "Main St" {
+		t.Errorf("expected address street to be Main St, got %s", user.Address.Street)
+	}
+}
+
+// TestNewEntity_CustomTypes tests NewEntity with custom types
+func TestNewEntity_CustomTypes(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	row := db.QueryRow(`SELECT user_id, user_name FROM users WHERE user_id = 10`)
+	user, err := NewEntity[CustomUser](row, []string{"user_id", "user_name"})
+	if err != nil {
+		t.Fatalf("NewEntity with custom types failed: %v", err)
+	}
+
+	if user == nil {
+		t.Fatal("expected user to be non-nil")
+	}
+
+	if !user.ID.Called {
+		t.Error("expected CustomInt.ScanFromDB to be called")
+	}
+
+	if user.ID.Value != 20 { // Should be doubled (10 * 2)
+		t.Errorf("expected user ID value to be 20, got %d", user.ID.Value)
+	}
+}
+
+// TestNewDeepEntity_CustomTypes tests NewDeepEntity with custom types
+func TestNewDeepEntity_CustomTypes(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	row := db.QueryRow(`
+		SELECT u.user_id, u.user_name, 
+		       a.address_id, a.address_street
+		FROM users u
+		JOIN addresses a ON u.address_id = a.address_id
+		WHERE u.user_id = 10
+	`)
+	user, err := NewDeepEntity[CustomUserWithNested](row, []string{"user_id", "user_name", "address_id", "address_street"})
+	if err != nil {
+		t.Fatalf("NewDeepEntity with custom types failed: %v", err)
+	}
+
+	if user == nil {
+		t.Fatal("expected user to be non-nil")
+	}
+
+	if !user.ID.Called {
+		t.Error("expected CustomInt.ScanFromDB to be called for user ID")
+	}
+
+	if !user.Address.ID.Called {
+		t.Error("expected CustomInt.ScanFromDB to be called for address ID")
+	}
+
+	if user.ID.Value != 20 { // Should be doubled (10 * 2)
+		t.Errorf("expected user ID value to be 20, got %d", user.ID.Value)
+	}
+
+	if user.Address.ID.Value != 2 { // Should be doubled (1 * 2)
+		t.Errorf("expected address ID value to be 2, got %d", user.Address.ID.Value)
 	}
 }

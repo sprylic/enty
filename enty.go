@@ -17,6 +17,77 @@ type Collection[T any] struct {
 	memoryManager *MemoryManager
 }
 
+// NewEntity creates a new entity for mapping from a single sql.Row.
+func NewEntity[T any](row *sql.Row, columns []string) (*T, error) {
+	if row == nil {
+		return nil, errors.New("row is nil")
+	}
+
+	var t T
+	structVal := reflect.ValueOf(&t).Elem()
+
+	// Map fields using shallow mode (deep = false)
+	fieldPtrs, _, _, postScanHooks, err := mapFieldsCtx(context.Background(), structVal, columns, false)
+	if err != nil {
+		return nil, err
+	}
+
+	// Create scan values slice
+	scanVals := make([]interface{}, len(fieldPtrs))
+	for i := range fieldPtrs {
+		scanVals[i] = fieldPtrs[i]
+	}
+
+	// Scan the row
+	if err := row.Scan(scanVals...); err != nil {
+		return nil, err
+	}
+
+	// Execute post-scan hooks
+	for _, hook := range postScanHooks {
+		hook()
+	}
+
+	return &t, nil
+}
+
+// NewDeepEntity creates a new entity for deep mapping (with joins) from a single sql.Row.
+func NewDeepEntity[T any](row *sql.Row, columns []string) (*T, error) {
+	if row == nil {
+		return nil, errors.New("row is nil")
+	}
+
+	var t T
+	structVal := reflect.ValueOf(&t).Elem()
+
+	// Map fields using deep mode (deep = true)
+	fieldPtrs, _, _, postScanHooks, err := mapFieldsCtx(context.Background(), structVal, columns, true)
+	if err != nil {
+		return nil, err
+	}
+
+	// Create scan values slice
+	scanVals := make([]interface{}, len(fieldPtrs))
+	for i := range fieldPtrs {
+		scanVals[i] = fieldPtrs[i]
+	}
+
+	// Scan the row
+	if err := row.Scan(scanVals...); err != nil {
+		return nil, err
+	}
+
+	// Execute post-scan hooks
+	for _, hook := range postScanHooks {
+		hook()
+	}
+
+	// Handle nested custom types for deep mode
+	applyNestedCustomTypes(structVal, columns, scanVals, true)
+
+	return &t, nil
+}
+
 // NewCollection creates a new Collection for shallow mapping (no joins).
 func NewCollection[T any](rows *sql.Rows) *Collection[T] {
 	return &Collection[T]{
@@ -287,6 +358,7 @@ type RowIter[T any] struct {
 	ctx     context.Context
 	columns []string
 	val     T
+	count   int
 	err     error
 }
 
@@ -324,6 +396,16 @@ func (it *RowIter[T]) Next() bool {
 // Value returns the current value. Call after Next() returns true.
 func (it *RowIter[T]) Value() T {
 	return it.val
+}
+
+// Columns returns the column names from sql.Rows.Columns()
+func (it *RowIter[T]) Columns() []string {
+	return it.columns
+}
+
+// Close closes the sql.Rows
+func (it *RowIter[T]) Close() error {
+	return it.rows.Close()
 }
 
 // Err returns the first error encountered by the iterator.
