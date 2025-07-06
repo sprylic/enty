@@ -931,11 +931,11 @@ func setupBenchmarkDB(b *testing.B) *sql.DB {
 		b.Fatalf("failed to open db: %v", err)
 	}
 	_, err = db.Exec(`
-		CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, address_id INTEGER);
-		CREATE TABLE addresses (id INTEGER PRIMARY KEY, street TEXT, zip TEXT, city TEXT, state_id INTEGER);
-		CREATE TABLE states (id INTEGER PRIMARY KEY, name TEXT);
-		INSERT INTO states (id, name) VALUES (100, 'CA'), (200, 'NY');
-		INSERT INTO addresses (id, street, zip, city, state_id) VALUES (1, 'Main St', '12345', 'Springfield', 100), (2, 'Second St', '67890', 'Shelbyville', 200);
+		CREATE TABLE users (user_id INTEGER PRIMARY KEY, user_name TEXT, address_id INTEGER);
+		CREATE TABLE addresses (address_id INTEGER PRIMARY KEY, address_street TEXT, address_zip TEXT, address_city TEXT, state_id INTEGER);
+		CREATE TABLE states (state_id INTEGER PRIMARY KEY, state_name TEXT);
+		INSERT INTO states (state_id, state_name) VALUES (100, 'CA'), (200, 'NY');
+		INSERT INTO addresses (address_id, address_street, address_zip, address_city, state_id) VALUES (1, 'Main St', '12345', 'Springfield', 100), (2, 'Second St', '67890', 'Shelbyville', 200);
 		INSERT INTO users (user_id, user_name, address_id) VALUES (10, 'Alice', 1), (20, 'Bob', 2);
 	`)
 	if err != nil {
