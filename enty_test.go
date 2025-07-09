@@ -104,8 +104,8 @@ func TestNewCollection_Simple(t *testing.T) {
 	}
 }
 
-// TestNewDeepCollection_Deep tests the new unified API with deep mapping
-func TestNewDeepCollection_Deep(t *testing.T) {
+// TestNewCollection_Deep tests the new unified API with deep mapping
+func TestNewCollection_Deep(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
@@ -125,7 +125,7 @@ func TestNewDeepCollection_Deep(t *testing.T) {
 	}
 
 	// Test GetCollection with deep mapping
-	ec := NewDeepCollection[User](rows)
+	ec := NewCollection[User](rows).Deep()
 	users, err := ec.GetCollection()
 	if err != nil {
 		t.Fatalf("GetCollection failed: %v", err)
@@ -371,7 +371,7 @@ func TestCollection_DeepWithDebug(t *testing.T) {
 		t.Fatalf("query failed: %v", err)
 	}
 
-	ec := NewDeepCollection[User](rows).WithDebug()
+	ec := NewCollection[User](rows).Deep().WithDebug()
 	_, err = ec.GetCollection()
 	if err != nil {
 		t.Fatalf("GetCollection with debug failed: %v", err)
@@ -1202,7 +1202,7 @@ func TestCustomTypes_DeepMapping(t *testing.T) {
 		t.Fatalf("query failed: %v", err)
 	}
 
-	ec := NewDeepCollection[CustomUserWithNested](rows)
+	ec := NewCollection[CustomUserWithNested](rows).Deep()
 	users, err := ec.GetCollection()
 	if err != nil {
 		t.Fatalf("GetCollection failed: %v", err)

@@ -97,13 +97,10 @@ func NewCollection[T any](rows *sql.Rows) *Collection[T] {
 	}
 }
 
-// NewDeepCollection creates a new Collection for deep mapping (with joins).
-func NewDeepCollection[T any](rows *sql.Rows) *Collection[T] {
-	return &Collection[T]{
-		rows: rows,
-		deep: true,
-		ctx:  context.Background(),
-	}
+// Deep sets deep mapping (with joins)
+func (c *Collection[T]) Deep() *Collection[T] {
+	c.deep = true
+	return c
 }
 
 // WithContext sets the context for the collection.

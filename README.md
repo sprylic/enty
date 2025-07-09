@@ -27,7 +27,7 @@ rows, err := db.Query(`
     FROM users u 
     JOIN addresses a ON u.address_id = a.id
 `)
-users, err := enty.NewDeepCollection[User](rows).GetCollection()
+users, err := enty.NewCollection[User](rows).Deep().GetCollection()
 ```
 
 ## Struct Tags
@@ -76,9 +76,9 @@ type User struct {
 }
 ```
 
-## Unified Collection API
+## Collection API
 
-The unified API provides a fluent interface for all processing modes:
+The API provides a fluent interface for all processing modes:
 
 ### Basic Usage
 
@@ -87,7 +87,7 @@ The unified API provides a fluent interface for all processing modes:
 ec := enty.NewCollection[User](rows)
 
 // Deep mapping (with joins)
-ec := enty.NewDeepCollection[User](rows)
+ec := enty.NewCollection[User](rows).Deep()
 ```
 
 ### Processing Methods
@@ -286,12 +286,6 @@ err := ec.BatchMemManaged(1000, func(batch []User) error {
     return nil
 }, mm)
 ```
-
-This design provides:
-- **Clear intent**: Users explicitly choose memory management
-- **No confusion**: Memory management is only available where it makes sense
-- **Better discoverability**: Users see the option when browsing methods
-- **Simpler implementation**: No need for WithMemoryManagement() method chaining
 
 ## Performance Considerations
 

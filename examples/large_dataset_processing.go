@@ -142,7 +142,7 @@ func exampleDeepBatchProcessing(db *sql.DB) error {
 	var totalProcessed int64
 	var batchCount int64
 
-	batchProcessor := enty.NewDeepCollection[User](rows)
+	batchProcessor := enty.NewCollection[User](rows).Deep()
 
 	start := time.Now()
 	err = batchProcessor.BatchProcess(500, func(batch []User) error {
