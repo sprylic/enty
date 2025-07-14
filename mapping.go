@@ -12,7 +12,7 @@ type ScanFromDB interface {
 	ScanFromDB(interface{}) error
 }
 
-// fieldMapCache caches field index paths for struct type, columns, and deep flag.
+// fieldMapCache caches field index paths for the struct type, columns, and deep flag.
 var fieldMapCache sync.Map // map[string][][]int
 var dummy interface{}      // single dummy for unmatched columns
 
@@ -103,9 +103,10 @@ func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVa
 	}
 }
 
-// mapFieldsCtx is like mapFields but also returns unmapped columns and unused struct tags for context-based debug info.
-// It also returns a slice of post-scan hooks for ScanFromDB fields.
-func mapFieldsCtx(ctx context.Context, structVal reflect.Value, columns []string, deep bool) ([]interface{}, []string, []string, []func(), error) {
+// mapFields maps database columns to struct fields and returns pointers to those fields for scanning.
+// It also returns unmapped columns and unused struct tags for context-based debug info,
+// as well as a slice of post-scan hooks for ScanFromDB fields.
+func mapFields(ctx context.Context, structVal reflect.Value, columns []string, deep bool) ([]interface{}, []string, []string, []func(), error) {
 	// Check for context cancellation
 	select {
 	case <-ctx.Done():
@@ -218,7 +219,7 @@ func getFieldIndexMap(val reflect.Value, deep bool, prefix string) map[string][]
 
 		deepTag := field.Tag.Get("enty")
 		if deep && deepTag == "deep" {
-			// Only initialize nested struct if it is zero (uninitialized), and never after scanning
+			// Only initialize a nested struct if it is zero (uninitialized) and never after scanning
 			if fieldVal.Kind() == reflect.Ptr {
 				if fieldVal.IsNil() {
 					fieldVal.Set(reflect.New(field.Type.Elem()))
@@ -249,7 +250,7 @@ func getFieldIndexMap(val reflect.Value, deep bool, prefix string) map[string][]
 	return fieldMap
 }
 
-// isDeepField returns true if the field at the given index path has a 'enty:deep' tag (i.e., is a parent for nested struct mapping).
+// isDeepField returns true if the field at the given index path has an 'enty:deep' tag (i.e., is a parent for nested struct mapping).
 func isDeepField(val reflect.Value, indexPath []int) bool {
 	if len(indexPath) != 1 {
 		return false

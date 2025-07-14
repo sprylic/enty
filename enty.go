@@ -27,7 +27,7 @@ func NewEntity[T any](row *sql.Row, columns []string) (*T, error) {
 	structVal := reflect.ValueOf(&t).Elem()
 
 	// Map fields using shallow mode (deep = false)
-	fieldPtrs, _, _, postScanHooks, err := mapFieldsCtx(context.Background(), structVal, columns, false)
+	fieldPtrs, _, _, postScanHooks, err := mapFields(context.Background(), structVal, columns, false)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func NewDeepEntity[T any](row *sql.Row, columns []string) (*T, error) {
 	structVal := reflect.ValueOf(&t).Elem()
 
 	// Map fields using deep mode (deep = true)
-	fieldPtrs, _, _, postScanHooks, err := mapFieldsCtx(context.Background(), structVal, columns, true)
+	fieldPtrs, _, _, postScanHooks, err := mapFields(context.Background(), structVal, columns, true)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +88,7 @@ func NewDeepEntity[T any](row *sql.Row, columns []string) (*T, error) {
 	return &t, nil
 }
 
-// NewCollection creates a new Collection for shallow mapping (no joins).
+// NewCollection creates a new Collection
 func NewCollection[T any](rows *sql.Rows) *Collection[T] {
 	return &Collection[T]{
 		rows: rows,
@@ -126,7 +126,7 @@ func (c *Collection[T]) GetDebugInfo() *DebugInfo {
 	return debugFromContext(c.ctx)
 }
 
-// GetCollection returns all rows as a slice (equivalent to the original Fill/FillDeep).
+// GetCollection returns all rows as a slice
 func (c *Collection[T]) GetCollection() ([]T, error) {
 	if c.err != nil {
 		return nil, c.err
@@ -141,13 +141,84 @@ func (c *Collection[T]) GetCollection() ([]T, error) {
 	return results, c.processRows(processor)
 }
 
+// RowIter provides an iterator for mapping sql.Rows to T using struct tags.
+type RowIter[T any] struct {
+	rows    *sql.Rows
+	deep    bool
+	ctx     context.Context
+	columns []string
+	val     T
+	count   int
+	err     error
+}
+
+// Next advances the iterator and prepares the next value. Returns false if no more rows or error.
+func (it *RowIter[T]) Next() bool {
+	if it.rows == nil {
+		return false
+	}
+	if !it.rows.Next() {
+		return false
+	}
+
+	var t T
+	structVal := reflect.ValueOf(&t).Elem()
+	fieldPtrs, _, _, postScanHooks, err := mapFields(it.ctx, structVal, it.columns, it.deep)
+	if err != nil {
+		it.err = err
+		return false
+	}
+
+	if err := it.rows.Scan(fieldPtrs...); err != nil {
+		it.err = err
+		return false
+	}
+
+	// Execute post-scan hooks for custom types
+	for _, hook := range postScanHooks {
+		hook()
+	}
+
+	it.val = t
+	return true
+}
+
+// Value returns the current value. Call after Next() returns true.
+func (it *RowIter[T]) Value() T {
+	return it.val
+}
+
+// Columns returns the column names from sql.Rows.Columns()
+func (it *RowIter[T]) Columns() []string {
+	return it.columns
+}
+
+// Close closes the sql.Rows
+func (it *RowIter[T]) Close() error {
+	return it.rows.Close()
+}
+
+// Err returns the first error encountered by the iterator.
+func (it *RowIter[T]) Err() error {
+	return it.err
+}
+
 // GetIterator returns a RowIter for iterating over rows one at a time.
 func (c *Collection[T]) GetIterator() (*RowIter[T], error) {
 	if c.err != nil {
 		return nil, c.err
 	}
 
-	return newRowIter[T](c.rows, c.deep, c.ctx)
+	if c.rows == nil {
+		return nil, errors.New("rows is nil")
+	}
+
+	columns, err := c.rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+
+	return &RowIter[T]{rows: c.rows, deep: c.deep, ctx: c.ctx, columns: columns}, nil
 }
 
 // BatchProcess processes rows in batches using the provided processor function.
@@ -159,7 +230,7 @@ func (c *Collection[T]) BatchProcess(batchSize int, processor func([]T) error) e
 	return c.batchProcessWithMemory(batchSize, processor, c.memoryManager)
 }
 
-// BatchMemManaged processes rows in batches with explicit memory management.
+// BatchMemManaged processes rows in batches with memory management.
 func (c *Collection[T]) BatchMemManaged(batchSize int, processor func([]T) error, mm *MemoryManager) error {
 	if c.err != nil {
 		return c.err
@@ -209,7 +280,7 @@ func (c *Collection[T]) StreamToChannel(bufferSize int) (<-chan T, <-chan error)
 	return resultChan, errorChan
 }
 
-// processRows is the unified row processing engine that handles all processing modes
+// processRows is the row processing engine that handles all processing modes
 func (c *Collection[T]) processRows(processor func(T) error) error {
 	if c.rows == nil {
 		return errors.New("rows is nil")
@@ -237,7 +308,7 @@ func (c *Collection[T]) processRows(processor func(T) error) error {
 // scanRow handles the scanning of a single row with all the necessary setup
 func (c *Collection[T]) scanRow(t *T, columns []string) error {
 	structVal := reflect.ValueOf(t).Elem()
-	fieldPtrs, unmapped, unused, postScanHooks, err := mapFieldsCtx(c.ctx, structVal, columns, c.deep)
+	fieldPtrs, unmapped, unused, postScanHooks, err := mapFields(c.ctx, structVal, columns, c.deep)
 	if err != nil {
 		return err
 	}
@@ -346,77 +417,4 @@ func (c *Collection[T]) batchProcessWithMemory(batchSize int, processor func([]T
 	}
 
 	return c.rows.Err()
-}
-
-// RowIter provides an iterator for mapping sql.Rows to T using struct tags.
-type RowIter[T any] struct {
-	rows    *sql.Rows
-	deep    bool
-	ctx     context.Context
-	columns []string
-	val     T
-	count   int
-	err     error
-}
-
-// Next advances the iterator and prepares the next value. Returns false if no more rows or error.
-func (it *RowIter[T]) Next() bool {
-	if it.rows == nil {
-		return false
-	}
-	if !it.rows.Next() {
-		return false
-	}
-
-	var t T
-	structVal := reflect.ValueOf(&t).Elem()
-	fieldPtrs, _, _, postScanHooks, err := mapFieldsCtx(it.ctx, structVal, it.columns, it.deep)
-	if err != nil {
-		it.err = err
-		return false
-	}
-
-	if err := it.rows.Scan(fieldPtrs...); err != nil {
-		it.err = err
-		return false
-	}
-
-	// Execute post-scan hooks for custom types
-	for _, hook := range postScanHooks {
-		hook()
-	}
-
-	it.val = t
-	return true
-}
-
-// Value returns the current value. Call after Next() returns true.
-func (it *RowIter[T]) Value() T {
-	return it.val
-}
-
-// Columns returns the column names from sql.Rows.Columns()
-func (it *RowIter[T]) Columns() []string {
-	return it.columns
-}
-
-// Close closes the sql.Rows
-func (it *RowIter[T]) Close() error {
-	return it.rows.Close()
-}
-
-// Err returns the first error encountered by the iterator.
-func (it *RowIter[T]) Err() error {
-	return it.err
-}
-
-func newRowIter[T any](rows *sql.Rows, deep bool, ctx context.Context) (*RowIter[T], error) {
-	if rows == nil {
-		return nil, errors.New("rows is nil")
-	}
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	return &RowIter[T]{rows: rows, deep: deep, ctx: ctx, columns: columns}, nil
 }
