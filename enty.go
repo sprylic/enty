@@ -38,7 +38,7 @@ func newEntity[T any](ctx context.Context, row *sql.Row, columns []string) (*T, 
 	structVal := reflect.ValueOf(&t).Elem()
 
 	// Map fields
-	fieldPtrs, _, _, postScanHooks, err := mapFields(ctx, structVal, columns)
+	fieldPtrs, postScanHooks, err := mapFields(ctx, structVal, columns)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ func (it *RowIter[T]) Next() bool {
 	var t T
 	structVal := reflect.ValueOf(&t).Elem()
 	ctx := context.Background()
-	fieldPtrs, unmapped, unused, postScanHooks, err := mapFields(ctx, structVal, it.columns)
+	fieldPtrs, postScanHooks, err := mapFields(ctx, structVal, it.columns)
 	if err != nil {
 		it.err = err
 		return false
@@ -145,6 +145,10 @@ func (it *RowIter[T]) Next() bool {
 
 	// Update debug info on first row
 	if it.debugInfo != nil {
+		// Get field mapping analysis for debug info
+		indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, it.columns)
+		_, _, usedFields := buildFieldPointers(structVal, it.columns, indexPaths, fieldIndexMap)
+		unmapped, unused := analyzeFieldMapping(structVal, it.columns, indexPaths, fieldIndexMap, usedFields)
 		it.debugInfo.UnmappedColumns = unmapped
 		it.debugInfo.UnusedStructTags = unused
 		it.debugInfo.StructType = structVal.Type().String()
@@ -290,7 +294,7 @@ func (c *Collection[T]) processRows(ctx context.Context, processor func(T) error
 // scanRow handles the scanning of a single row with all the necessary setup
 func (c *Collection[T]) scanRow(ctx context.Context, t *T, columns []string) error {
 	structVal := reflect.ValueOf(t).Elem()
-	fieldPtrs, unmapped, unused, postScanHooks, err := mapFields(ctx, structVal, columns)
+	fieldPtrs, postScanHooks, err := mapFields(ctx, structVal, columns)
 	if err != nil {
 		return err
 	}
@@ -313,8 +317,12 @@ func (c *Collection[T]) scanRow(ctx context.Context, t *T, columns []string) err
 	// Handle nested custom types
 	applyNestedCustomTypes(structVal, columns, scanVals)
 
-	// Update debug info on first row
+	// Update debug info
 	if c.debugInfo != nil {
+		// Get field mapping analysis for debug info
+		indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, columns)
+		_, _, usedFields := buildFieldPointers(structVal, columns, indexPaths, fieldIndexMap)
+		unmapped, unused := analyzeFieldMapping(structVal, columns, indexPaths, fieldIndexMap, usedFields)
 		c.debugInfo.UnmappedColumns = unmapped
 		c.debugInfo.UnusedStructTags = unused
 		c.debugInfo.StructType = structVal.Type().String()

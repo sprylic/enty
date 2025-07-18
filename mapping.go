@@ -104,39 +104,83 @@ func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVa
 }
 
 // mapFields maps database columns to struct fields and returns pointers to those fields for scanning.
-// It also returns unmapped columns and unused struct tags for context-based debug info,
-// as well as a slice of post-scan hooks for ScanFromDB fields.
-func mapFields(ctx context.Context, structVal reflect.Value, columns []string) ([]interface{}, []string, []string, []func(), error) {
+// It also returns post-scan hooks for ScanFromDB fields.
+func mapFields(ctx context.Context, structVal reflect.Value, columns []string) ([]interface{}, []func(), error) {
 	// Check for context cancellation
-	select {
-	case <-ctx.Done():
-		return nil, nil, nil, nil, ctx.Err()
-	default:
+	if err := checkContextCancellation(ctx); err != nil {
+		return nil, nil, err
 	}
 
+	// Get cached field index paths
+	indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, columns)
+
+	// Build pointers and post-scan hooks
+	ptrs, postScanHooks, _ := buildFieldPointers(structVal, columns, indexPaths, fieldIndexMap)
+
+	return ptrs, postScanHooks, nil
+}
+
+// analyzeFieldMapping analyzes the field mapping to identify unmapped columns and unused fields.
+// This function should be called after mapFields to get debug information.
+func analyzeFieldMapping(structVal reflect.Value, columns []string, indexPaths [][]int, fieldIndexMap map[string][]int, usedFields map[string]bool) ([]string, []string) {
+	// Identify unmapped columns
+	unmapped := identifyUnmappedColumns(columns, indexPaths)
+
+	// Identify unused fields
+	unused := identifyUnusedFields(structVal, fieldIndexMap, usedFields)
+
+	return unmapped, unused
+}
+
+// checkContextCancellation checks if the context has been cancelled.
+func checkContextCancellation(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
+
+// getCachedFieldIndexPaths retrieves or builds the field index paths, using cache when possible.
+func getCachedFieldIndexPaths(structVal reflect.Value, columns []string) ([][]int, map[string][]int) {
 	typ := structVal.Type()
 	key := cacheKey(typ, columns)
 	cached, ok := fieldMapCache.Load(key)
 	var indexPaths [][]int
 	var fieldIndexMap map[string][]int
+
 	if !ok {
 		fieldIndexMap = getFieldIndexMap(structVal, "")
-		indexPaths = make([][]int, len(columns))
-		for i, col := range columns {
-			if path, ok := fieldIndexMap[col]; ok {
-				indexPaths[i] = path
-			} else {
-				indexPaths[i] = nil
-			}
-		}
+		indexPaths = buildIndexPaths(columns, fieldIndexMap)
 		fieldMapCache.Store(key, indexPaths)
 	} else {
 		indexPaths = cached.([][]int)
 		fieldIndexMap = getFieldIndexMap(structVal, "")
 	}
+
+	return indexPaths, fieldIndexMap
+}
+
+// buildIndexPaths creates index paths for each column based on the field index map.
+func buildIndexPaths(columns []string, fieldIndexMap map[string][]int) [][]int {
+	indexPaths := make([][]int, len(columns))
+	for i, col := range columns {
+		if path, ok := fieldIndexMap[col]; ok {
+			indexPaths[i] = path
+		} else {
+			indexPaths[i] = nil
+		}
+	}
+	return indexPaths
+}
+
+// buildFieldPointers creates pointers to struct fields and post-scan hooks for ScanFromDB fields.
+func buildFieldPointers(structVal reflect.Value, columns []string, indexPaths [][]int, fieldIndexMap map[string][]int) ([]interface{}, []func(), map[string]bool) {
 	ptrs := make([]interface{}, len(columns))
 	usedFields := make(map[string]bool)
 	var postScanHooks []func()
+
 	for i, path := range indexPaths {
 		if path != nil {
 			fieldPtr := getFieldAddr(structVal, path)
@@ -151,28 +195,44 @@ func mapFields(ctx context.Context, structVal reflect.Value, columns []string) (
 			} else {
 				ptrs[i] = fieldPtr
 			}
-			for k, v := range fieldIndexMap {
-				if reflect.DeepEqual(v, path) {
-					usedFields[k] = true
-				}
-			}
+			markFieldAsUsed(fieldIndexMap, path, usedFields)
 		} else {
 			ptrs[i] = &dummy
 		}
 	}
+
+	return ptrs, postScanHooks, usedFields
+}
+
+// markFieldAsUsed marks a field as used in the usedFields map.
+func markFieldAsUsed(fieldIndexMap map[string][]int, path []int, usedFields map[string]bool) {
+	for k, v := range fieldIndexMap {
+		if reflect.DeepEqual(v, path) {
+			usedFields[k] = true
+		}
+	}
+}
+
+// identifyUnmappedColumns finds columns that don't have corresponding struct fields.
+func identifyUnmappedColumns(columns []string, indexPaths [][]int) []string {
 	unmapped := make([]string, 0)
 	for i, path := range indexPaths {
 		if path == nil {
 			unmapped = append(unmapped, columns[i])
 		}
 	}
+	return unmapped
+}
+
+// identifyUnusedFields finds struct fields that don't have corresponding database columns.
+func identifyUnusedFields(structVal reflect.Value, fieldIndexMap map[string][]int, usedFields map[string]bool) []string {
 	unused := make([]string, 0)
 	for k, v := range fieldIndexMap {
 		if !usedFields[k] && !isDeepField(structVal, v) {
 			unused = append(unused, k)
 		}
 	}
-	return ptrs, unmapped, unused, postScanHooks, nil
+	return unused
 }
 
 // implementsScanFromDB returns true if the value implements ScanFromDB.
