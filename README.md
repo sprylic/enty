@@ -6,11 +6,12 @@ A Go library for mapping SQL query results to structs.
 
 ## Features
 - Map `*sql.Rows` to struct using unified Collection API
-- Support for nested structs (e.g., joined tables) via `NewDeepCollection` using the `enty:"deep"` tag
-- Uses struct tags (`db:"column_name"`, `enty:"deep"`, and `alias:"alias"`) for flexible mapping
+- Support for nested structs (e.g., joined tables) via `NewCollection` using the `enty:"join"` tag
+- Uses struct tags (`db:"column_name"`, `enty:"join"`, and `alias:"alias"`) for flexible mapping
 - Batch processing for large datasets (millions of rows)
 - Streaming capabilities for memory-efficient processing
 - Channel-based streaming for concurrent processing
+- Context support for cancellation and timeouts
 
 ## Installation
 
@@ -26,7 +27,8 @@ import "github.com/sprylic/enty"
 
 // Simple mapping (no joins)
 rows, err := db.Query("SELECT id, name FROM users")
-users, err := enty.NewCollection[User](rows).GetCollection()
+ctx := context.Background()
+users, err := enty.NewCollection[User](rows).GetCollection(ctx)
 
 // Deep mapping with joins
 rows, err := db.Query(`
@@ -34,7 +36,7 @@ rows, err := db.Query(`
     FROM users u 
     JOIN addresses a ON u.address_id = a.id
 `)
-users, err := enty.NewCollection[User](rows).Deep().GetCollection()
+users, err := enty.NewCollection[User](rows).GetCollection(ctx)
 ```
 
 ## Struct Tags
@@ -90,40 +92,43 @@ The API provides a fluent interface for all processing modes:
 ### Basic Usage
 
 ```go
-// Simple mapping (no joins)
-ec := enty.NewCollection[User](rows)
+// Get a single User
+columns := []string{"user_id", "user_name", "address_street"}
+user, err := enty.NewEntity[User](row, columns)
 
-// Deep mapping (with joins)
-ec := enty.NewCollection[User](rows).Deep()
+// Get a slice of User
+ec := enty.NewCollection[User](rows)
 ```
 
 ### Processing Methods
 
 ```go
+ctx := context.Background()
+
 // Get all results as a slice
-users, err := ec.GetCollection()
+users, err := ec.GetCollection(ctx)
 
 // Get an iterator for row-by-row processing
 iter, err := ec.GetIterator()
-for iter.Next() {
+for iter.Next(ctx) {
     user := iter.Value()
     // Process user
 }
 
 // Process in batches
-err := ec.BatchProcess(1000, func(batch []User) error {
+err := ec.BatchProcess(ctx, 1000, func(batch []User) error {
     // Process batch
     return nil
 })
 
 // Process one at a time
-err := ec.Stream(func(user User) error {
+err := ec.Stream(ctx, func(user User) error {
     // Process user
     return nil
 })
 
 // Stream to channels for concurrent processing
-resultChan, errorChan := ec.StreamToChannel(100)
+resultChan, errorChan := ec.StreamToChannel(ctx, 100)
 for user := range resultChan {
     // Process user
 }
@@ -132,19 +137,19 @@ for user := range resultChan {
 ### Method Chaining
 
 ```go
-// Configure with context, debug info, and memory management
+// Configure with debug info and memory management
 mm := enty.NewMemoryManager()
 mm.ForceGC = true
 mm.PreAllocate = true
 mm.TargetMemoryBytes = 100 * 1024 * 1024 // 100MB
 
 ec := enty.NewCollection[User](rows).
-    WithContext(ctx).
     WithDebug().
     WithMemoryManagement(mm)
 
 // Process with configuration
-err := ec.BatchProcess(1000, func(batch []User) error {
+ctx := context.Background()
+err := ec.BatchProcess(ctx, 1000, func(batch []User) error {
     // Process batch
     return nil
 })
@@ -154,6 +159,7 @@ debug := ec.GetDebugInfo()
 if debug != nil {
     fmt.Printf("Unmapped columns: %v\n", debug.UnmappedColumns)
 }
+```
 
 ## Large Dataset Processing
 
@@ -161,8 +167,8 @@ For processing millions of rows efficiently:
 
 ### Batch Processing
 ```go
-// Process in configurable batches
-err := enty.NewCollection[User](rows).BatchProcess(1000, func(batch []User) error {
+ctx := context.Background()
+err := enty.NewCollection[User](rows).BatchProcess(ctx, 1000, func(batch []User) error {
     // Process batch of 1000 users
     for _, user := range batch {
         // Process user
@@ -173,8 +179,8 @@ err := enty.NewCollection[User](rows).BatchProcess(1000, func(batch []User) erro
 
 ### Streaming
 ```go
-// Process one row at a time for minimal memory usage
-err := enty.NewCollection[User](rows).Stream(func(user User) error {
+ctx := context.Background()
+err := enty.NewCollection[User](rows).Stream(ctx, func(user User) error {
     // Process single user
     return nil
 })
@@ -182,8 +188,8 @@ err := enty.NewCollection[User](rows).Stream(func(user User) error {
 
 ### Channel Streaming
 ```go
-// Stream to channels for concurrent processing
-resultChan, errorChan := enty.NewCollection[User](rows).StreamToChannel(100)
+ctx := context.Background()
+resultChan, errorChan := enty.NewCollection[User](rows).StreamToChannel(ctx, 100)
 
 // Start worker goroutines
 for i := 0; i < 4; i++ {
@@ -203,15 +209,15 @@ ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 defer cancel()
 
 // Use context for timeouts and cancellation
-ec := enty.NewCollection[User](rows).WithContext(ctx)
-users, err := ec.GetCollection()
+users, err := ec.GetCollection(ctx)
 ```
 
 ### Debug Information
 ```go
 // Enable debug info collection
 ec := enty.NewCollection[User](rows).WithDebug()
-users, err := ec.GetCollection()
+ctx := context.Background()
+users, err := ec.GetCollection(ctx)
 
 // Get debug info from the collection
 debug := ec.GetDebugInfo()
@@ -252,7 +258,8 @@ mm.SetEnableStats(true)                // Enable memory statistics collection
 
 // Use explicit memory-managed batch processing
 ec := enty.NewCollection[User](rows)
-err := ec.BatchMemManaged(1000, func(batch []User) error {
+ctx := context.Background()
+err := ec.BatchMemManaged(ctx, 1000, func(batch []User) error {
     // Process batch
     return nil
 }, mm)
@@ -274,7 +281,8 @@ The library provides two approaches for batch processing:
 ```go
 // Simple batch processing without memory management
 ec := enty.NewCollection[User](rows)
-err := ec.BatchProcess(1000, func(batch []User) error {
+ctx := context.Background()
+err := ec.BatchProcess(ctx, 1000, func(batch []User) error {
     // Process batch
     return nil
 })
@@ -288,7 +296,8 @@ mm.SetEnableStats(true)
 mm.SetDynamicBatchSize(true)
 
 ec := enty.NewCollection[User](rows)
-err := ec.BatchMemManaged(1000, func(batch []User) error {
+ctx := context.Background()
+err := ec.BatchMemManaged(ctx, 1000, func(batch []User) error {
     // Process batch with automatic memory management
     return nil
 }, mm)
@@ -296,9 +305,9 @@ err := ec.BatchMemManaged(1000, func(batch []User) error {
 
 ## Performance Considerations
 
-- **Small datasets (< 1000 rows)**: Use `GetCollection()` for simplicity
+- **Small datasets (< 1000 rows)**: Use `GetCollection` for simplicity
 - **Medium datasets (1000-100,000 rows)**: Use `BatchProcess` with appropriate batch sizes
-- **Large datasets (> 100,000 rows)**: Use `GetIterator()`, `Stream`, or `StreamToChannel` for memory efficiency
+- **Large datasets (> 100,000 rows)**: Use `GetIterator`, `Stream`, or `StreamToChannel` for memory efficiency
 - **Very large datasets with memory constraints**: Use `BatchMemManaged` with memory management for automatic batch size adjustment and garbage collection
 - **Concurrent processing**: Use `StreamToChannel` with worker goroutines
 
@@ -306,4 +315,5 @@ err := ec.BatchMemManaged(1000, func(batch []User) error {
 
 See the `examples/` directory for comprehensive examples:
 - `large_dataset_processing.go` - Demonstrates batch processing and streaming
+- `context_refactor_example.go` - Shows proper context usage patterns
 - Basic usage examples in the test files

@@ -12,7 +12,7 @@ type ScanFromDB interface {
 	ScanFromDB(interface{}) error
 }
 
-// fieldMapCache caches field index paths for the struct type, columns, and deep flag.
+// fieldMapCache caches field index paths for the struct type and columns.
 var fieldMapCache sync.Map // map[string][][]int
 var dummy interface{}      // single dummy for unmatched columns
 

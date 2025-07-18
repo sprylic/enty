@@ -95,7 +95,8 @@ func TestNewCollection_Simple(t *testing.T) {
 
 	// Test GetCollection
 	ec := NewCollection[User](rows)
-	users, err := ec.GetCollection()
+	ctx := context.Background()
+	users, err := ec.GetCollection(ctx)
 	if err != nil {
 		t.Fatalf("GetCollection failed: %v", err)
 	}
@@ -126,7 +127,8 @@ func TestNewCollection_Deep(t *testing.T) {
 
 	// Test GetCollection with deep mapping
 	ec := NewCollection[User](rows)
-	users, err := ec.GetCollection()
+	ctx := context.Background()
+	users, err := ec.GetCollection(ctx)
 	if err != nil {
 		t.Fatalf("GetCollection failed: %v", err)
 	}
@@ -198,7 +200,8 @@ func TestCollection_BatchProcess(t *testing.T) {
 	var totalProcessed int
 
 	ec := NewCollection[User](rows)
-	err = ec.BatchProcess(10, func(batch []User) error {
+	ctx := context.Background()
+	err = ec.BatchProcess(ctx, 10, func(batch []User) error {
 		processedBatches = append(processedBatches, append([]User{}, batch...))
 		totalProcessed += len(batch)
 		return nil
@@ -238,7 +241,8 @@ func TestCollection_Stream(t *testing.T) {
 	var totalProcessed int
 
 	ec := NewCollection[User](rows)
-	err = ec.Stream(func(user User) error {
+	ctx := context.Background()
+	err = ec.Stream(ctx, func(user User) error {
 		processedUsers = append(processedUsers, user)
 		totalProcessed++
 		return nil
@@ -274,7 +278,8 @@ func TestCollection_StreamToChannel(t *testing.T) {
 	}
 
 	ec := NewCollection[User](rows)
-	resultChan, errorChan := ec.StreamToChannel(5)
+	ctx := context.Background()
+	resultChan, errorChan := ec.StreamToChannel(ctx, 5)
 
 	var processedUsers []User
 	var totalProcessed int
@@ -304,7 +309,7 @@ func TestCollection_StreamToChannel(t *testing.T) {
 	}
 }
 
-// TestCollection_WithContext tests the WithContext method
+// TestCollection_WithContext tests context usage
 func TestCollection_WithContext(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
@@ -317,8 +322,8 @@ func TestCollection_WithContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	ec := NewCollection[User](rows).WithContext(ctx)
-	users, err := ec.GetCollection()
+	ec := NewCollection[User](rows)
+	users, err := ec.GetCollection(ctx)
 	if err != nil {
 		t.Fatalf("GetCollection with context failed: %v", err)
 	}
@@ -340,7 +345,8 @@ func TestCollection_WithDebug(t *testing.T) {
 	}
 
 	ec := NewCollection[User](rows).WithDebug()
-	_, err = ec.GetCollection()
+	ctx := context.Background()
+	_, err = ec.GetCollection(ctx)
 	if err != nil {
 		t.Fatalf("GetCollection with debug failed: %v", err)
 	}
@@ -372,7 +378,8 @@ func TestCollection_DeepWithDebug(t *testing.T) {
 	}
 
 	ec := NewCollection[User](rows).WithDebug()
-	_, err = ec.GetCollection()
+	ctx := context.Background()
+	_, err = ec.GetCollection(ctx)
 	if err != nil {
 		t.Fatalf("GetCollection with debug failed: %v", err)
 	}
@@ -409,10 +416,9 @@ func TestCollection_MethodChaining(t *testing.T) {
 	// Test method chaining
 	var totalProcessed int
 	ec := NewCollection[User](rows).
-		WithContext(ctx).
 		WithDebug()
 
-	err = ec.Stream(func(user User) error {
+	err = ec.Stream(ctx, func(user User) error {
 		totalProcessed++
 		return nil
 	})
@@ -444,14 +450,15 @@ func BenchmarkNewCollection_GetCollection(b *testing.B) {
 		}
 
 		ec := NewCollection[User](rows)
-		_, err = ec.GetCollection()
+		ctx := context.Background()
+		_, err = ec.GetCollection(ctx)
 		if err != nil {
 			b.Fatalf("GetCollection failed: %v", err)
 		}
 	}
 }
 
-// BenchmarkNewCollection_BatchProcess benchmarks batch processing with the new API
+// BenchmarkNewCollection_BatchProcess benchmarks batch processing
 func BenchmarkNewCollection_BatchProcess(b *testing.B) {
 	db := setupTestDB(&testing.T{})
 	defer db.Close()
@@ -470,7 +477,8 @@ func BenchmarkNewCollection_BatchProcess(b *testing.B) {
 
 		var totalProcessed int
 		ec := NewCollection[User](rows)
-		err = ec.BatchProcess(1000, func(batch []User) error {
+		ctx := context.Background()
+		err = ec.BatchProcess(ctx, 1000, func(batch []User) error {
 			totalProcessed += len(batch)
 			return nil
 		})
@@ -480,7 +488,7 @@ func BenchmarkNewCollection_BatchProcess(b *testing.B) {
 	}
 }
 
-// BenchmarkNewCollection_Stream benchmarks streaming with the new API
+// BenchmarkNewCollection_Stream benchmarks streaming
 func BenchmarkNewCollection_Stream(b *testing.B) {
 	db := setupBenchmarkDB(b)
 	defer db.Close()
@@ -500,7 +508,8 @@ func BenchmarkNewCollection_Stream(b *testing.B) {
 		}
 
 		ec := NewCollection[User](rows)
-		err = ec.Stream(func(user User) error {
+		ctx := context.Background()
+		err = ec.Stream(ctx, func(user User) error {
 			_ = user.Name // Use the data
 			return nil
 		})
@@ -674,23 +683,23 @@ func TestMemoryStats_GetStats(t *testing.T) {
 	stats.AddBatchSize(200)
 
 	// Get a copy of stats
-	copy := stats.GetStats()
+	statsCopy := stats.GetStats()
 
-	// Verify copy has same values
-	if copy.InitialAlloc != stats.InitialAlloc {
-		t.Errorf("copy InitialAlloc mismatch, expected %d, got %d", stats.InitialAlloc, copy.InitialAlloc)
+	// Verify statsCopy has same values
+	if statsCopy.InitialAlloc != stats.InitialAlloc {
+		t.Errorf("statsCopy InitialAlloc mismatch, expected %d, got %d", stats.InitialAlloc, statsCopy.InitialAlloc)
 	}
-	if copy.PeakAlloc != stats.PeakAlloc {
-		t.Errorf("copy PeakAlloc mismatch, expected %d, got %d", stats.PeakAlloc, copy.PeakAlloc)
+	if statsCopy.PeakAlloc != stats.PeakAlloc {
+		t.Errorf("statsCopy PeakAlloc mismatch, expected %d, got %d", stats.PeakAlloc, statsCopy.PeakAlloc)
 	}
-	if len(copy.BatchSizeHistory) != len(stats.BatchSizeHistory) {
-		t.Errorf("copy BatchSizeHistory length mismatch, expected %d, got %d", len(stats.BatchSizeHistory), len(copy.BatchSizeHistory))
+	if len(statsCopy.BatchSizeHistory) != len(stats.BatchSizeHistory) {
+		t.Errorf("statsCopy BatchSizeHistory length mismatch, expected %d, got %d", len(stats.BatchSizeHistory), len(statsCopy.BatchSizeHistory))
 	}
 
 	// Verify it's actually a copy (modifying original shouldn't affect copy)
 	stats.AddBatchSize(300)
-	if len(copy.BatchSizeHistory) == len(stats.BatchSizeHistory) {
-		t.Errorf("copy should be independent of original")
+	if len(statsCopy.BatchSizeHistory) == len(stats.BatchSizeHistory) {
+		t.Errorf("statsCopy should be independent of original")
 	}
 }
 
@@ -793,8 +802,9 @@ func TestCollection_WithMemoryManagement(t *testing.T) {
 	// Use memory management with Collection
 	ec := NewCollection[User](rows).WithMemoryManagement(mm)
 
+	ctx := context.Background()
 	var processedBatches [][]User
-	err = ec.BatchProcess(10, func(batch []User) error {
+	err = ec.BatchProcess(ctx, 10, func(batch []User) error {
 		processedBatches = append(processedBatches, batch)
 		return nil
 	})
@@ -848,8 +858,9 @@ func TestCollection_WithDynamicBatchSize(t *testing.T) {
 	// Use memory management with Collection
 	ec := NewCollection[User](rows).WithMemoryManagement(mm)
 
+	ctx := context.Background()
 	var processedBatches [][]User
-	err = ec.BatchProcess(20, func(batch []User) error {
+	err = ec.BatchProcess(ctx, 20, func(batch []User) error {
 		processedBatches = append(processedBatches, batch)
 		return nil
 	})
@@ -970,7 +981,8 @@ func BenchmarkMemoryManager(b *testing.B) {
 
 		ec := NewCollection[User](rows).WithMemoryManagement(mm)
 
-		err = ec.BatchProcess(100, func(batch []User) error {
+		ctx := context.Background()
+		err = ec.BatchProcess(ctx, 100, func(batch []User) error {
 			// Simulate processing
 			_ = len(batch)
 			return nil
@@ -1008,8 +1020,9 @@ func TestCollection_BatchMemManaged(t *testing.T) {
 	// Use explicit memory-managed batch processing
 	ec := NewCollection[User](rows)
 
+	ctx := context.Background()
 	var processedBatches [][]User
-	err = ec.BatchMemManaged(10, func(batch []User) error {
+	err = ec.BatchMemManaged(ctx, 10, func(batch []User) error {
 		processedBatches = append(processedBatches, batch)
 		return nil
 	}, mm)
@@ -1054,7 +1067,8 @@ func TestCollection_BatchMemManaged_NilMemoryManager(t *testing.T) {
 
 	ec := NewCollection[User](rows)
 
-	err = ec.BatchMemManaged(10, func(batch []User) error {
+	ctx := context.Background()
+	err = ec.BatchMemManaged(ctx, 10, func(batch []User) error {
 		return nil
 	}, nil)
 
@@ -1095,7 +1109,8 @@ func BenchmarkNewCollection_BatchMemManaged(b *testing.B) {
 		}
 
 		ec := NewCollection[User](rows)
-		err = ec.BatchMemManaged(100, func(batch []User) error {
+		ctx := context.Background()
+		err = ec.BatchMemManaged(ctx, 100, func(batch []User) error {
 			for _, user := range batch {
 				_ = user.Name // Use the data
 			}
@@ -1159,7 +1174,8 @@ func TestCustomTypes_GetCollection(t *testing.T) {
 	}
 
 	ec := NewCollection[CustomUser](rows)
-	users, err := ec.GetCollection()
+	ctx := context.Background()
+	users, err := ec.GetCollection(ctx)
 	if err != nil {
 		t.Fatalf("GetCollection failed: %v", err)
 	}
@@ -1203,7 +1219,8 @@ func TestCustomTypes_DeepMapping(t *testing.T) {
 	}
 
 	ec := NewCollection[CustomUserWithNested](rows)
-	users, err := ec.GetCollection()
+	ctx := context.Background()
+	users, err := ec.GetCollection(ctx)
 	if err != nil {
 		t.Fatalf("GetCollection failed: %v", err)
 	}
@@ -1250,7 +1267,8 @@ func TestCustomTypes_BatchProcess(t *testing.T) {
 	var totalProcessed int
 
 	ec := NewCollection[CustomUser](rows)
-	err = ec.BatchProcess(5, func(batch []CustomUser) error {
+	ctx := context.Background()
+	err = ec.BatchProcess(ctx, 5, func(batch []CustomUser) error {
 		for _, user := range batch {
 			if !user.ID.Called {
 				t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
@@ -1296,7 +1314,8 @@ func TestCustomTypes_Stream(t *testing.T) {
 	var totalStreamed int
 
 	ec := NewCollection[CustomUser](rows)
-	err = ec.Stream(func(user CustomUser) error {
+	ctx := context.Background()
+	err = ec.Stream(ctx, func(user CustomUser) error {
 		if !user.ID.Called {
 			t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
 		}
@@ -1393,7 +1412,8 @@ func TestCustomTypes_BatchMemManaged(t *testing.T) {
 	var totalProcessed int
 
 	ec := NewCollection[CustomUser](rows)
-	err = ec.BatchMemManaged(8, func(batch []CustomUser) error {
+	ctx := context.Background()
+	err = ec.BatchMemManaged(ctx, 8, func(batch []CustomUser) error {
 		for _, user := range batch {
 			if !user.ID.Called {
 				t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
@@ -1443,7 +1463,8 @@ func TestAliasTagAsColumnName(t *testing.T) {
 	}
 
 	ec := NewCollection[UserAlias](rows)
-	users, err := ec.GetCollection()
+	ctx := context.Background()
+	users, err := ec.GetCollection(ctx)
 	if err != nil {
 		t.Fatalf("GetCollection failed: %v", err)
 	}
@@ -1475,7 +1496,8 @@ func TestAliasOverridesDBTag(t *testing.T) {
 	}
 
 	ec := NewCollection[UserAliasOverride](rows)
-	users, err := ec.GetCollection()
+	ctx := context.Background()
+	users, err := ec.GetCollection(ctx)
 	if err != nil {
 		t.Fatalf("GetCollection failed: %v", err)
 	}

@@ -10,10 +10,10 @@ import (
 // Collection represents a collection of rows that can be processed in various ways.
 type Collection[T any] struct {
 	rows          *sql.Rows
-	ctx           context.Context
 	columns       []string
 	err           error
 	memoryManager *MemoryManager
+	debugInfo     *DebugInfo
 }
 
 // NewEntity creates a new entity from a single sql.Row.
@@ -69,19 +69,12 @@ func newEntity[T any](ctx context.Context, row *sql.Row, columns []string) (*T, 
 func NewCollection[T any](rows *sql.Rows) *Collection[T] {
 	return &Collection[T]{
 		rows: rows,
-		ctx:  context.Background(),
 	}
-}
-
-// WithContext sets the context for the collection.
-func (c *Collection[T]) WithContext(ctx context.Context) *Collection[T] {
-	c.ctx = ctx
-	return c
 }
 
 // WithDebug enables debug info collection for the collection.
 func (c *Collection[T]) WithDebug() *Collection[T] {
-	c.ctx = context.WithValue(c.ctx, debugKeyType{}, &DebugInfo{})
+	c.debugInfo = &DebugInfo{}
 	return c
 }
 
@@ -93,11 +86,11 @@ func (c *Collection[T]) WithMemoryManagement(mm *MemoryManager) *Collection[T] {
 
 // GetDebugInfo returns debug information if debug was enabled for this collection.
 func (c *Collection[T]) GetDebugInfo() *DebugInfo {
-	return debugFromContext(c.ctx)
+	return c.debugInfo
 }
 
 // GetCollection returns all rows as a slice
-func (c *Collection[T]) GetCollection() ([]T, error) {
+func (c *Collection[T]) GetCollection(ctx context.Context) ([]T, error) {
 	if c.err != nil {
 		return nil, c.err
 	}
@@ -108,18 +101,18 @@ func (c *Collection[T]) GetCollection() ([]T, error) {
 		return nil
 	}
 
-	return results, c.processRows(processor)
+	return results, c.processRows(ctx, processor)
 }
 
 // RowIter provides an iterator for mapping sql.Rows to T using struct tags.
 type RowIter[T any] struct {
-	rows    *sql.Rows
-	deep    bool
-	ctx     context.Context
-	columns []string
-	val     T
-	count   int
-	err     error
+	rows      *sql.Rows
+	deep      bool
+	columns   []string
+	val       T
+	count     int
+	err       error
+	debugInfo *DebugInfo
 }
 
 // Next advances the iterator and prepares the next value. Returns false if no more rows or error.
@@ -133,7 +126,8 @@ func (it *RowIter[T]) Next() bool {
 
 	var t T
 	structVal := reflect.ValueOf(&t).Elem()
-	fieldPtrs, _, _, postScanHooks, err := mapFields(it.ctx, structVal, it.columns)
+	ctx := context.Background()
+	fieldPtrs, unmapped, unused, postScanHooks, err := mapFields(ctx, structVal, it.columns)
 	if err != nil {
 		it.err = err
 		return false
@@ -147,6 +141,13 @@ func (it *RowIter[T]) Next() bool {
 	// Execute post-scan hooks for custom types
 	for _, hook := range postScanHooks {
 		hook()
+	}
+
+	// Update debug info on first row
+	if it.debugInfo != nil {
+		it.debugInfo.UnmappedColumns = unmapped
+		it.debugInfo.UnusedStructTags = unused
+		it.debugInfo.StructType = structVal.Type().String()
 	}
 
 	it.val = t
@@ -188,20 +189,20 @@ func (c *Collection[T]) GetIterator() (*RowIter[T], error) {
 		return nil, err
 	}
 
-	return &RowIter[T]{rows: c.rows, ctx: c.ctx, columns: columns}, nil
+	return &RowIter[T]{rows: c.rows, columns: columns, debugInfo: c.debugInfo}, nil
 }
 
 // BatchProcess processes rows in batches using the provided processor function.
-func (c *Collection[T]) BatchProcess(batchSize int, processor func([]T) error) error {
+func (c *Collection[T]) BatchProcess(ctx context.Context, batchSize int, processor func([]T) error) error {
 	if c.err != nil {
 		return c.err
 	}
 
-	return c.batchProcessWithMemory(batchSize, processor, c.memoryManager)
+	return c.batchProcessWithMemory(ctx, batchSize, processor, c.memoryManager)
 }
 
 // BatchMemManaged processes rows in batches with memory management.
-func (c *Collection[T]) BatchMemManaged(batchSize int, processor func([]T) error, mm *MemoryManager) error {
+func (c *Collection[T]) BatchMemManaged(ctx context.Context, batchSize int, processor func([]T) error, mm *MemoryManager) error {
 	if c.err != nil {
 		return c.err
 	}
@@ -210,20 +211,20 @@ func (c *Collection[T]) BatchMemManaged(batchSize int, processor func([]T) error
 		return errors.New("memory manager cannot be nil for BatchMemManaged")
 	}
 
-	return c.batchProcessWithMemory(batchSize, processor, mm)
+	return c.batchProcessWithMemory(ctx, batchSize, processor, mm)
 }
 
 // Stream processes rows one at a time using the provided processor function.
-func (c *Collection[T]) Stream(processor func(T) error) error {
+func (c *Collection[T]) Stream(ctx context.Context, processor func(T) error) error {
 	if c.err != nil {
 		return c.err
 	}
 
-	return c.processRows(processor)
+	return c.processRows(ctx, processor)
 }
 
 // StreamToChannel streams rows to a channel for concurrent processing.
-func (c *Collection[T]) StreamToChannel(bufferSize int) (<-chan T, <-chan error) {
+func (c *Collection[T]) StreamToChannel(ctx context.Context, bufferSize int) (<-chan T, <-chan error) {
 	resultChan := make(chan T, bufferSize)
 	errorChan := make(chan error, 1)
 
@@ -238,11 +239,15 @@ func (c *Collection[T]) StreamToChannel(bufferSize int) (<-chan T, <-chan error)
 		defer close(errorChan)
 
 		processor := func(t T) error {
-			resultChan <- t
-			return nil
+			select {
+			case resultChan <- t:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 
-		if err := c.processRows(processor); err != nil {
+		if err := c.processRows(ctx, processor); err != nil {
 			errorChan <- err
 		}
 	}()
@@ -251,7 +256,7 @@ func (c *Collection[T]) StreamToChannel(bufferSize int) (<-chan T, <-chan error)
 }
 
 // processRows is the row processing engine that handles all processing modes
-func (c *Collection[T]) processRows(processor func(T) error) error {
+func (c *Collection[T]) processRows(ctx context.Context, processor func(T) error) error {
 	if c.rows == nil {
 		return errors.New("rows is nil")
 	}
@@ -263,8 +268,15 @@ func (c *Collection[T]) processRows(processor func(T) error) error {
 	}
 
 	for c.rows.Next() {
+		// Check for context cancellation
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
 		var t T
-		if err := c.scanRow(&t, columns); err != nil {
+		if err := c.scanRow(ctx, &t, columns); err != nil {
 			return err
 		}
 		if err := processor(t); err != nil {
@@ -276,9 +288,9 @@ func (c *Collection[T]) processRows(processor func(T) error) error {
 }
 
 // scanRow handles the scanning of a single row with all the necessary setup
-func (c *Collection[T]) scanRow(t *T, columns []string) error {
+func (c *Collection[T]) scanRow(ctx context.Context, t *T, columns []string) error {
 	structVal := reflect.ValueOf(t).Elem()
-	fieldPtrs, unmapped, unused, postScanHooks, err := mapFields(c.ctx, structVal, columns)
+	fieldPtrs, unmapped, unused, postScanHooks, err := mapFields(ctx, structVal, columns)
 	if err != nil {
 		return err
 	}
@@ -302,17 +314,17 @@ func (c *Collection[T]) scanRow(t *T, columns []string) error {
 	applyNestedCustomTypes(structVal, columns, scanVals)
 
 	// Update debug info on first row
-	if debug := debugFromContext(c.ctx); debug != nil {
-		debug.UnmappedColumns = unmapped
-		debug.UnusedStructTags = unused
-		debug.StructType = structVal.Type().String()
+	if c.debugInfo != nil {
+		c.debugInfo.UnmappedColumns = unmapped
+		c.debugInfo.UnusedStructTags = unused
+		c.debugInfo.StructType = structVal.Type().String()
 	}
 
 	return nil
 }
 
 // batchProcessWithMemory handles batch processing with optional memory management
-func (c *Collection[T]) batchProcessWithMemory(batchSize int, processor func([]T) error, mm *MemoryManager) error {
+func (c *Collection[T]) batchProcessWithMemory(ctx context.Context, batchSize int, processor func([]T) error, mm *MemoryManager) error {
 	if c.rows == nil {
 		return errors.New("rows is nil")
 	}
@@ -333,8 +345,15 @@ func (c *Collection[T]) batchProcessWithMemory(batchSize int, processor func([]T
 	}
 
 	for c.rows.Next() {
+		// Check for context cancellation
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
 		var t T
-		if err := c.scanRow(&t, columns); err != nil {
+		if err := c.scanRow(ctx, &t, columns); err != nil {
 			return err
 		}
 		batch = append(batch, t)
