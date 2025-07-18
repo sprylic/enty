@@ -10,49 +10,26 @@ import (
 // Collection represents a collection of rows that can be processed in various ways.
 type Collection[T any] struct {
 	rows          *sql.Rows
-	deep          bool
 	ctx           context.Context
 	columns       []string
 	err           error
 	memoryManager *MemoryManager
 }
 
-// NewEntity creates a new entity for mapping from a single sql.Row.
+// NewEntity creates a new entity from a single sql.Row.
 func NewEntity[T any](row *sql.Row, columns []string) (*T, error) {
-	if row == nil {
-		return nil, errors.New("row is nil")
-	}
-
-	var t T
-	structVal := reflect.ValueOf(&t).Elem()
-
-	// Map fields using shallow mode (deep = false)
-	fieldPtrs, _, _, postScanHooks, err := mapFields(context.Background(), structVal, columns, false)
-	if err != nil {
-		return nil, err
-	}
-
-	// Create scan values slice
-	scanVals := make([]interface{}, len(fieldPtrs))
-	for i := range fieldPtrs {
-		scanVals[i] = fieldPtrs[i]
-	}
-
-	// Scan the row
-	if err := row.Scan(scanVals...); err != nil {
-		return nil, err
-	}
-
-	// Execute post-scan hooks
-	for _, hook := range postScanHooks {
-		hook()
-	}
-
-	return &t, nil
+	ctx := context.Background()
+	return newEntity[T](ctx, row, columns)
 }
 
-// NewDeepEntity creates a new entity for deep mapping (with joins) from a single sql.Row.
-func NewDeepEntity[T any](row *sql.Row, columns []string) (*T, error) {
+// NewEntityCtx creates a new entity from a single sql.Row
+func NewEntityCtx[T any](ctx context.Context, row *sql.Row, columns []string) (*T, error) {
+	return newEntity[T](ctx, row, columns)
+}
+
+// newEntity creates a new entity from a single sql.Row.
+// It provides the logic for NewEntity and NewEntityCtx
+func newEntity[T any](ctx context.Context, row *sql.Row, columns []string) (*T, error) {
 	if row == nil {
 		return nil, errors.New("row is nil")
 	}
@@ -60,8 +37,8 @@ func NewDeepEntity[T any](row *sql.Row, columns []string) (*T, error) {
 	var t T
 	structVal := reflect.ValueOf(&t).Elem()
 
-	// Map fields using deep mode (deep = true)
-	fieldPtrs, _, _, postScanHooks, err := mapFields(context.Background(), structVal, columns, true)
+	// Map fields
+	fieldPtrs, _, _, postScanHooks, err := mapFields(ctx, structVal, columns)
 	if err != nil {
 		return nil, err
 	}
@@ -82,8 +59,8 @@ func NewDeepEntity[T any](row *sql.Row, columns []string) (*T, error) {
 		hook()
 	}
 
-	// Handle nested custom types for deep mode
-	applyNestedCustomTypes(structVal, columns, scanVals, true)
+	// Handle nested custom types
+	applyNestedCustomTypes(structVal, columns, scanVals)
 
 	return &t, nil
 }
@@ -92,15 +69,8 @@ func NewDeepEntity[T any](row *sql.Row, columns []string) (*T, error) {
 func NewCollection[T any](rows *sql.Rows) *Collection[T] {
 	return &Collection[T]{
 		rows: rows,
-		deep: false,
 		ctx:  context.Background(),
 	}
-}
-
-// Deep sets deep mapping (with joins)
-func (c *Collection[T]) Deep() *Collection[T] {
-	c.deep = true
-	return c
 }
 
 // WithContext sets the context for the collection.
@@ -163,7 +133,7 @@ func (it *RowIter[T]) Next() bool {
 
 	var t T
 	structVal := reflect.ValueOf(&t).Elem()
-	fieldPtrs, _, _, postScanHooks, err := mapFields(it.ctx, structVal, it.columns, it.deep)
+	fieldPtrs, _, _, postScanHooks, err := mapFields(it.ctx, structVal, it.columns)
 	if err != nil {
 		it.err = err
 		return false
@@ -218,7 +188,7 @@ func (c *Collection[T]) GetIterator() (*RowIter[T], error) {
 		return nil, err
 	}
 
-	return &RowIter[T]{rows: c.rows, deep: c.deep, ctx: c.ctx, columns: columns}, nil
+	return &RowIter[T]{rows: c.rows, ctx: c.ctx, columns: columns}, nil
 }
 
 // BatchProcess processes rows in batches using the provided processor function.
@@ -308,7 +278,7 @@ func (c *Collection[T]) processRows(processor func(T) error) error {
 // scanRow handles the scanning of a single row with all the necessary setup
 func (c *Collection[T]) scanRow(t *T, columns []string) error {
 	structVal := reflect.ValueOf(t).Elem()
-	fieldPtrs, unmapped, unused, postScanHooks, err := mapFields(c.ctx, structVal, columns, c.deep)
+	fieldPtrs, unmapped, unused, postScanHooks, err := mapFields(c.ctx, structVal, columns)
 	if err != nil {
 		return err
 	}
@@ -328,10 +298,8 @@ func (c *Collection[T]) scanRow(t *T, columns []string) error {
 		hook()
 	}
 
-	// Handle nested custom types for deep mode
-	if c.deep {
-		applyNestedCustomTypes(structVal, columns, scanVals, c.deep)
-	}
+	// Handle nested custom types
+	applyNestedCustomTypes(structVal, columns, scanVals)
 
 	// Update debug info on first row
 	if debug := debugFromContext(c.ctx); debug != nil {

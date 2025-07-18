@@ -12,6 +12,13 @@ A Go library for mapping SQL query results to structs.
 - Streaming capabilities for memory-efficient processing
 - Channel-based streaming for concurrent processing
 
+## Installation
+
+```bash
+go get github.com/sprylic/enty
+```
+
+
 ## Quick Start
 
 ```go
@@ -300,9 +307,3 @@ err := ec.BatchMemManaged(1000, func(batch []User) error {
 See the `examples/` directory for comprehensive examples:
 - `large_dataset_processing.go` - Demonstrates batch processing and streaming
 - Basic usage examples in the test files
-
-## Installation
-
-```bash
-go get github.com/sprylic/enty
-```

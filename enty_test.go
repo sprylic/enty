@@ -20,13 +20,13 @@ type Address struct {
 	Street string        `db:"address_street"`
 	Zip    string        `db:"address_zip"`
 	City   string        `db:"address_City"`
-	State  State         `enty:"deep"`
+	State  State         `enty:"join"`
 }
 
 type User struct {
 	ID      sql.NullInt64 `db:"user_id"`
 	Name    string        `db:"user_name"`
-	Address Address       `enty:"deep"`
+	Address Address       `enty:"join"`
 }
 
 type CustomInt struct {
@@ -56,7 +56,7 @@ type CustomAddress struct {
 type CustomUserWithNested struct {
 	ID      CustomInt     `db:"user_id"`
 	Name    string        `db:"user_name"`
-	Address CustomAddress `enty:"deep"`
+	Address CustomAddress `enty:"join"`
 }
 
 func setupTestDB(t *testing.T) *sql.DB {
@@ -125,7 +125,7 @@ func TestNewCollection_Deep(t *testing.T) {
 	}
 
 	// Test GetCollection with deep mapping
-	ec := NewCollection[User](rows).Deep()
+	ec := NewCollection[User](rows)
 	users, err := ec.GetCollection()
 	if err != nil {
 		t.Fatalf("GetCollection failed: %v", err)
@@ -371,7 +371,7 @@ func TestCollection_DeepWithDebug(t *testing.T) {
 		t.Fatalf("query failed: %v", err)
 	}
 
-	ec := NewCollection[User](rows).Deep().WithDebug()
+	ec := NewCollection[User](rows).WithDebug()
 	_, err = ec.GetCollection()
 	if err != nil {
 		t.Fatalf("GetCollection with debug failed: %v", err)
@@ -1202,7 +1202,7 @@ func TestCustomTypes_DeepMapping(t *testing.T) {
 		t.Fatalf("query failed: %v", err)
 	}
 
-	ec := NewCollection[CustomUserWithNested](rows).Deep()
+	ec := NewCollection[CustomUserWithNested](rows)
 	users, err := ec.GetCollection()
 	if err != nil {
 		t.Fatalf("GetCollection failed: %v", err)
@@ -1490,33 +1490,8 @@ func TestAliasOverridesDBTag(t *testing.T) {
 	}
 }
 
-// TestNewEntity tests the NewEntity function for single row scanning
+// TestNewEntity tests the NewEntity function for single row scanning with joins
 func TestNewEntity(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	// Test simple entity scanning
-	row := db.QueryRow(`SELECT user_id, user_name FROM users WHERE user_id = 10`)
-	user, err := NewEntity[User](row, []string{"user_id", "user_name"})
-	if err != nil {
-		t.Fatalf("NewEntity failed: %v", err)
-	}
-
-	if user == nil {
-		t.Fatal("expected user to be non-nil")
-	}
-
-	if user.ID.Int64 != 10 {
-		t.Errorf("expected user ID to be 10, got %d", user.ID.Int64)
-	}
-
-	if user.Name != "Alice" {
-		t.Errorf("expected user name to be Alice, got %s", user.Name)
-	}
-}
-
-// TestNewDeepEntity tests the NewDeepEntity function for single row scanning with joins
-func TestNewDeepEntity(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
@@ -1528,9 +1503,9 @@ func TestNewDeepEntity(t *testing.T) {
 		JOIN addresses a ON u.address_id = a.address_id
 		WHERE u.user_id = 10
 	`)
-	user, err := NewDeepEntity[User](row, []string{"user_id", "user_name", "address_id", "address_street", "address_zip", "address_City"})
+	user, err := NewEntity[User](row, []string{"user_id", "user_name", "address_id", "address_street", "address_zip", "address_City"})
 	if err != nil {
-		t.Fatalf("NewDeepEntity failed: %v", err)
+		t.Fatalf("NewEntity failed: %v", err)
 	}
 
 	if user == nil {
@@ -1554,7 +1529,7 @@ func TestNewDeepEntity(t *testing.T) {
 	}
 }
 
-// TestNewEntity_CustomTypes tests NewEntity with custom types
+// TestNewEntity_CustomTypes tests RemoveNewEntity with custom types
 func TestNewEntity_CustomTypes(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
@@ -1562,7 +1537,7 @@ func TestNewEntity_CustomTypes(t *testing.T) {
 	row := db.QueryRow(`SELECT user_id, user_name FROM users WHERE user_id = 10`)
 	user, err := NewEntity[CustomUser](row, []string{"user_id", "user_name"})
 	if err != nil {
-		t.Fatalf("NewEntity with custom types failed: %v", err)
+		t.Fatalf("RemoveNewEntity with custom types failed: %v", err)
 	}
 
 	if user == nil {
@@ -1578,7 +1553,7 @@ func TestNewEntity_CustomTypes(t *testing.T) {
 	}
 }
 
-// TestNewDeepEntity_CustomTypes tests NewDeepEntity with custom types
+// TestNewDeepEntity_CustomTypes tests NewEntity with custom types
 func TestNewDeepEntity_CustomTypes(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
@@ -1590,9 +1565,9 @@ func TestNewDeepEntity_CustomTypes(t *testing.T) {
 		JOIN addresses a ON u.address_id = a.address_id
 		WHERE u.user_id = 10
 	`)
-	user, err := NewDeepEntity[CustomUserWithNested](row, []string{"user_id", "user_name", "address_id", "address_street"})
+	user, err := NewEntity[CustomUserWithNested](row, []string{"user_id", "user_name", "address_id", "address_street"})
 	if err != nil {
-		t.Fatalf("NewDeepEntity with custom types failed: %v", err)
+		t.Fatalf("NewEntity with custom types failed: %v", err)
 	}
 
 	if user == nil {

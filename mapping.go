@@ -17,7 +17,7 @@ var fieldMapCache sync.Map // map[string][][]int
 var dummy interface{}      // single dummy for unmatched columns
 
 // applyNestedCustomTypes applies ScanFromDB to custom types in nested structs.
-func applyNestedCustomTypes(val reflect.Value, columns []string, scanVals []interface{}, deep bool) {
+func applyNestedCustomTypes(val reflect.Value, columns []string, scanVals []interface{}) {
 	if val.Kind() == reflect.Ptr {
 		val = val.Elem()
 	}
@@ -29,7 +29,7 @@ func applyNestedCustomTypes(val reflect.Value, columns []string, scanVals []inte
 			continue
 		}
 		joinTag := field.Tag.Get("join")
-		if deep && joinTag != "" {
+		if joinTag != "" {
 			// Initialize nested struct if needed
 			if fieldVal.Kind() == reflect.Ptr {
 				if fieldVal.IsNil() {
@@ -40,13 +40,13 @@ func applyNestedCustomTypes(val reflect.Value, columns []string, scanVals []inte
 				fieldVal.Set(reflect.New(field.Type).Elem())
 			}
 			// Apply custom types in this nested struct
-			applyNestedCustomTypesForStruct(fieldVal, columns, scanVals, joinTag, deep)
+			applyNestedCustomTypesForStruct(fieldVal, columns, scanVals, joinTag)
 		}
 	}
 }
 
 // applyNestedCustomTypesForStruct applies ScanFromDB to custom types in a specific nested struct.
-func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVals []interface{}, prefix string, deep bool) {
+func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVals []interface{}, prefix string) {
 	if val.Kind() == reflect.Ptr {
 		val = val.Elem()
 	}
@@ -59,7 +59,7 @@ func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVa
 		}
 		// Check for recursive nested deep structs
 		deepTag := field.Tag.Get("enty")
-		if deep && deepTag == "deep" {
+		if deepTag == "deep" {
 			if fieldVal.Kind() == reflect.Ptr {
 				if fieldVal.IsNil() {
 					fieldVal.Set(reflect.New(field.Type.Elem()))
@@ -68,7 +68,7 @@ func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVa
 			} else if fieldVal.IsZero() {
 				fieldVal.Set(reflect.New(field.Type).Elem())
 			}
-			applyNestedCustomTypesForStruct(fieldVal, columns, scanVals, prefix, deep)
+			applyNestedCustomTypesForStruct(fieldVal, columns, scanVals, prefix)
 			continue
 		}
 		// Check if this field implements ScanFromDB
@@ -106,7 +106,7 @@ func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVa
 // mapFields maps database columns to struct fields and returns pointers to those fields for scanning.
 // It also returns unmapped columns and unused struct tags for context-based debug info,
 // as well as a slice of post-scan hooks for ScanFromDB fields.
-func mapFields(ctx context.Context, structVal reflect.Value, columns []string, deep bool) ([]interface{}, []string, []string, []func(), error) {
+func mapFields(ctx context.Context, structVal reflect.Value, columns []string) ([]interface{}, []string, []string, []func(), error) {
 	// Check for context cancellation
 	select {
 	case <-ctx.Done():
@@ -115,12 +115,12 @@ func mapFields(ctx context.Context, structVal reflect.Value, columns []string, d
 	}
 
 	typ := structVal.Type()
-	key := cacheKey(typ, columns, deep)
+	key := cacheKey(typ, columns)
 	cached, ok := fieldMapCache.Load(key)
 	var indexPaths [][]int
 	var fieldIndexMap map[string][]int
 	if !ok {
-		fieldIndexMap = getFieldIndexMap(structVal, deep, "")
+		fieldIndexMap = getFieldIndexMap(structVal, "")
 		indexPaths = make([][]int, len(columns))
 		for i, col := range columns {
 			if path, ok := fieldIndexMap[col]; ok {
@@ -132,7 +132,7 @@ func mapFields(ctx context.Context, structVal reflect.Value, columns []string, d
 		fieldMapCache.Store(key, indexPaths)
 	} else {
 		indexPaths = cached.([][]int)
-		fieldIndexMap = getFieldIndexMap(structVal, deep, "")
+		fieldIndexMap = getFieldIndexMap(structVal, "")
 	}
 	ptrs := make([]interface{}, len(columns))
 	usedFields := make(map[string]bool)
@@ -204,7 +204,7 @@ func getFieldAddr(val reflect.Value, indexPath []int) interface{} {
 }
 
 // getFieldIndexMap builds a map of column name to field index path for struct fields.
-func getFieldIndexMap(val reflect.Value, deep bool, prefix string) map[string][]int {
+func getFieldIndexMap(val reflect.Value, prefix string) map[string][]int {
 	if val.Kind() == reflect.Ptr {
 		val = val.Elem()
 	}
@@ -218,7 +218,7 @@ func getFieldIndexMap(val reflect.Value, deep bool, prefix string) map[string][]
 		}
 
 		deepTag := field.Tag.Get("enty")
-		if deep && deepTag == "deep" {
+		if deepTag == "join" {
 			// Only initialize a nested struct if it is zero (uninitialized) and never after scanning
 			if fieldVal.Kind() == reflect.Ptr {
 				if fieldVal.IsNil() {
@@ -228,7 +228,7 @@ func getFieldIndexMap(val reflect.Value, deep bool, prefix string) map[string][]
 			} else if fieldVal.IsZero() {
 				fieldVal.Set(reflect.New(field.Type).Elem())
 			}
-			nestedMap := getFieldIndexMap(fieldVal, deep, prefix)
+			nestedMap := getFieldIndexMap(fieldVal, prefix)
 			for k, v := range nestedMap {
 				fieldMap[k] = append([]int{i}, v...)
 			}
@@ -250,7 +250,7 @@ func getFieldIndexMap(val reflect.Value, deep bool, prefix string) map[string][]
 	return fieldMap
 }
 
-// isDeepField returns true if the field at the given index path has an 'enty:deep' tag (i.e., is a parent for nested struct mapping).
+// isDeepField returns true if the field at the given index path has an 'enty:join' tag (i.e., is a parent for nested struct mapping).
 func isDeepField(val reflect.Value, indexPath []int) bool {
 	if len(indexPath) != 1 {
 		return false
@@ -263,10 +263,10 @@ func isDeepField(val reflect.Value, indexPath []int) bool {
 		return false
 	}
 	field := t.Field(indexPath[0])
-	return field.Tag.Get("enty") == "deep"
+	return field.Tag.Get("enty") == "join"
 }
 
 // cacheKey is a helper function to generate a unique key for caching field index maps.
-func cacheKey(typ reflect.Type, columns []string, deep bool) string {
-	return fmt.Sprintf("%s|%v|%v", typ.PkgPath()+"."+typ.Name(), columns, deep)
+func cacheKey(typ reflect.Type, columns []string) string {
+	return fmt.Sprintf("%s|%v", typ.PkgPath()+"."+typ.Name(), columns)
 }
