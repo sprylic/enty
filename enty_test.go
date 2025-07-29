@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"testing"
-	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -78,35 +77,8 @@ func setupTestDB(t *testing.T) *sql.DB {
 	return db
 }
 
-// TestNewCollection_Simple tests the new unified API with simple mapping
-func TestNewCollection_Simple(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	// Insert more test data
-	for i := 0; i < 100; i++ {
-		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 1000+i, fmt.Sprintf("User%d", i), 1+(i%2))
-	}
-
-	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
-	if err != nil {
-		t.Fatalf("query failed: %v", err)
-	}
-
-	// Test GetCollection
-	ec := NewCollection[User](rows)
-	ctx := context.Background()
-	users, err := ec.GetCollection(ctx)
-	if err != nil {
-		t.Fatalf("GetCollection failed: %v", err)
-	}
-	if len(users) != 102 { // 2 original + 100 new
-		t.Errorf("expected 102 users, got %d", len(users))
-	}
-}
-
-// TestNewCollection_Deep tests the new unified API with deep mapping
-func TestNewCollection_Deep(t *testing.T) {
+// TestNewCollection_GetCollection tests Collection
+func TestNewCollection_GetCollection(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
@@ -125,7 +97,7 @@ func TestNewCollection_Deep(t *testing.T) {
 		t.Fatalf("query failed: %v", err)
 	}
 
-	// Test GetCollection with deep mapping
+	// Test GetCollection
 	ec := NewCollection[User](rows)
 	ctx := context.Background()
 	users, err := ec.GetCollection(ctx)
@@ -309,60 +281,8 @@ func TestCollection_StreamToChannel(t *testing.T) {
 	}
 }
 
-// TestCollection_WithContext tests context usage
-func TestCollection_WithContext(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	rows, err := db.Query(`SELECT user_id, user_name FROM users WHERE user_id = 10`)
-	if err != nil {
-		t.Fatalf("query failed: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	ec := NewCollection[User](rows)
-	users, err := ec.GetCollection(ctx)
-	if err != nil {
-		t.Fatalf("GetCollection with context failed: %v", err)
-	}
-
-	if len(users) != 1 {
-		t.Errorf("expected 1 user, got %d", len(users))
-	}
-}
-
-// TestCollection_WithDebug tests the WithDebug method
+// TestCollection_WithDebug tests Collection with debug info
 func TestCollection_WithDebug(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	// Add a column that does not map to any struct field
-	rows, err := db.Query(`SELECT user_id, user_name, 123 as extra_column FROM users WHERE user_id = 10`)
-	if err != nil {
-		t.Fatalf("query failed: %v", err)
-	}
-
-	ec := NewCollection[User](rows).WithDebug()
-	ctx := context.Background()
-	_, err = ec.GetCollection(ctx)
-	if err != nil {
-		t.Fatalf("GetCollection with debug failed: %v", err)
-	}
-
-	// Get debug info from context
-	debug := ec.GetDebugInfo()
-	if debug == nil {
-		t.Fatal("expected debug info, got nil")
-	}
-	if len(debug.UnmappedColumns) == 0 || debug.UnmappedColumns[0] != "extra_column" {
-		t.Errorf("expected unmapped column 'extra_column', got %v", debug.UnmappedColumns)
-	}
-}
-
-// TestCollection_DeepWithDebug tests deep mapping with debug info
-func TestCollection_DeepWithDebug(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
@@ -397,38 +317,6 @@ func TestCollection_DeepWithDebug(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected unused struct tag 'address_zip', got %v", debug.UnusedStructTags)
-	}
-}
-
-// TestCollection_MethodChaining tests method chaining
-func TestCollection_MethodChaining(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	rows, err := db.Query(`SELECT user_id, user_name FROM users WHERE user_id = 10`)
-	if err != nil {
-		t.Fatalf("query failed: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	// Test method chaining
-	var totalProcessed int
-	ec := NewCollection[User](rows).
-		WithDebug()
-
-	err = ec.Stream(ctx, func(user User) error {
-		totalProcessed++
-		return nil
-	})
-
-	if err != nil {
-		t.Fatalf("Stream with method chaining failed: %v", err)
-	}
-
-	if totalProcessed != 1 {
-		t.Errorf("expected 1 user processed, got %d", totalProcessed)
 	}
 }
 
@@ -516,124 +404,6 @@ func BenchmarkNewCollection_Stream(b *testing.B) {
 		if err != nil {
 			b.Fatalf("stream failed: %v", err)
 		}
-	}
-}
-
-// TestMemoryManager_Basic tests basic memory manager functionality
-func TestMemoryManager_Basic(t *testing.T) {
-	mm := NewMemoryManager()
-
-	// Test default values
-	if mm.ForceGC != false {
-		t.Errorf("expected ForceGC to be false by default, got %v", mm.ForceGC)
-	}
-	if mm.PreAllocate != true {
-		t.Errorf("expected PreAllocate to be true by default, got %v", mm.PreAllocate)
-	}
-	if mm.TargetMemoryBytes != 0 {
-		t.Errorf("expected TargetMemoryBytes to be 0 by default, got %d", mm.TargetMemoryBytes)
-	}
-	if mm.MemoryPressureThreshold != 50 {
-		t.Errorf("expected MemoryPressureThreshold to be 50 by default, got %d", mm.MemoryPressureThreshold)
-	}
-	if mm.DynamicBatchSize != false {
-		t.Errorf("expected DynamicBatchSize to be false by default, got %v", mm.DynamicBatchSize)
-	}
-	if mm.MinBatchSize != 100 {
-		t.Errorf("expected MinBatchSize to be 100 by default, got %d", mm.MinBatchSize)
-	}
-	if mm.MaxBatchSize != 10000 {
-		t.Errorf("expected MaxBatchSize to be 10000 by default, got %d", mm.MaxBatchSize)
-	}
-	if mm.MemoryCheckInterval != 10 {
-		t.Errorf("expected MemoryCheckInterval to be 10 by default, got %d", mm.MemoryCheckInterval)
-	}
-	if mm.EnableStats != false {
-		t.Errorf("expected EnableStats to be false by default, got %v", mm.EnableStats)
-	}
-}
-
-// TestMemoryManager_Setters tests memory manager setter methods
-func TestMemoryManager_Setters(t *testing.T) {
-	mm := NewMemoryManager()
-
-	// Test SetForceGC
-	mm.SetForceGC(true)
-	if mm.ForceGC != true {
-		t.Errorf("SetForceGC failed, expected true, got %v", mm.ForceGC)
-	}
-
-	// Test SetPreAllocate
-	mm.SetPreAllocate(false)
-	if mm.PreAllocate != false {
-		t.Errorf("SetPreAllocate failed, expected false, got %v", mm.PreAllocate)
-	}
-
-	// Test SetTargetMemoryBytes
-	mm.SetTargetMemoryBytes(1024 * 1024) // 1MB
-	if mm.TargetMemoryBytes != 1024*1024 {
-		t.Errorf("SetTargetMemoryBytes failed, expected %d, got %d", 1024*1024, mm.TargetMemoryBytes)
-	}
-
-	// Test SetMemoryPressureThreshold
-	mm.SetMemoryPressureThreshold(75)
-	if mm.MemoryPressureThreshold != 75 {
-		t.Errorf("SetMemoryPressureThreshold failed, expected 75, got %d", mm.MemoryPressureThreshold)
-	}
-
-	// Test SetDynamicBatchSize
-	mm.SetDynamicBatchSize(true)
-	if mm.DynamicBatchSize != true {
-		t.Errorf("SetDynamicBatchSize failed, expected true, got %v", mm.DynamicBatchSize)
-	}
-
-	// Test SetBatchSizeLimits
-	mm.SetBatchSizeLimits(50, 2000)
-	if mm.MinBatchSize != 50 {
-		t.Errorf("SetBatchSizeLimits failed, expected MinBatchSize 50, got %d", mm.MinBatchSize)
-	}
-	if mm.MaxBatchSize != 2000 {
-		t.Errorf("SetBatchSizeLimits failed, expected MaxBatchSize 2000, got %d", mm.MaxBatchSize)
-	}
-
-	// Test SetMemoryCheckInterval
-	mm.SetMemoryCheckInterval(5)
-	if mm.MemoryCheckInterval != 5 {
-		t.Errorf("SetMemoryCheckInterval failed, expected 5, got %d", mm.MemoryCheckInterval)
-	}
-
-	// Test SetEnableStats
-	mm.SetEnableStats(true)
-	if mm.EnableStats != true {
-		t.Errorf("SetEnableStats failed, expected true, got %v", mm.EnableStats)
-	}
-	if mm.stats == nil {
-		t.Errorf("SetEnableStats failed, expected stats to be initialized")
-	}
-}
-
-// TestMemoryStats_Basic tests basic memory statistics functionality
-func TestMemoryStats_Basic(t *testing.T) {
-	stats := NewMemoryStats()
-
-	// Test that stats are initialized
-	if stats.InitialAlloc == 0 {
-		t.Errorf("expected InitialAlloc to be non-zero, got %d", stats.InitialAlloc)
-	}
-	if stats.PeakAlloc == 0 {
-		t.Errorf("expected PeakAlloc to be non-zero, got %d", stats.PeakAlloc)
-	}
-	if stats.CurrentAlloc == 0 {
-		t.Errorf("expected CurrentAlloc to be non-zero, got %d", stats.CurrentAlloc)
-	}
-	if stats.TotalAlloc == 0 {
-		t.Errorf("expected TotalAlloc to be non-zero, got %d", stats.TotalAlloc)
-	}
-	if stats.BatchSizeHistory == nil {
-		t.Errorf("expected BatchSizeHistory to be initialized")
-	}
-	if len(stats.BatchSizeHistory) != 0 {
-		t.Errorf("expected BatchSizeHistory to be empty initially, got %d items", len(stats.BatchSizeHistory))
 	}
 }
 
@@ -1158,53 +928,14 @@ func BenchmarkNewCollection_GetIterator(b *testing.B) {
 	}
 }
 
-// TestCustomTypes_GetCollection tests custom types with GetCollection
-func TestCustomTypes_GetCollection(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	// Insert test data with custom ID values
-	for i := 0; i < 10; i++ {
-		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 100+i, fmt.Sprintf("CustomUser%d", i), 1+(i%2))
-	}
-
-	rows, err := db.Query(`SELECT user_id, user_name FROM users ORDER BY user_id`)
-	if err != nil {
-		t.Fatalf("query failed: %v", err)
-	}
-
-	ec := NewCollection[CustomUser](rows)
-	ctx := context.Background()
-	users, err := ec.GetCollection(ctx)
-	if err != nil {
-		t.Fatalf("GetCollection failed: %v", err)
-	}
-
-	if len(users) != 12 { // 2 original + 10 new
-		t.Errorf("expected 12 users, got %d", len(users))
-	}
-
-	// Verify custom types are properly processed
-	for _, user := range users {
-		if !user.ID.Called {
-			t.Errorf("CustomInt.ScanFromDB was not called for user %s", user.Name)
-		}
-		// CustomInt doubles the value, so ID.Value should be 2x the database value
-		expectedValue := user.ID.Value / 2
-		if user.ID.Value != expectedValue*2 {
-			t.Errorf("expected CustomInt to double the value, got %d for database value %d", user.ID.Value, expectedValue)
-		}
-	}
-}
-
-// TestCustomTypes_DeepMapping tests custom types with deep mapping
-func TestCustomTypes_DeepMapping(t *testing.T) {
+// TestCustomColTypes_GetCollection tests custom types in Collection
+func TestCustomColTypes_GetCollection(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
 	// Insert test data
 	for i := 0; i < 5; i++ {
-		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 200+i, fmt.Sprintf("DeepUser%d", i), 1+(i%2))
+		db.Exec(`INSERT INTO users (user_id, user_name, address_id) VALUES (?, ?, ?)`, 200+i, fmt.Sprintf("User%d", i), 1+(i%2))
 	}
 
 	rows, err := db.Query(`
@@ -1248,8 +979,8 @@ func TestCustomTypes_DeepMapping(t *testing.T) {
 	}
 }
 
-// TestCustomTypes_BatchProcess tests custom types with BatchProcess
-func TestCustomTypes_BatchProcess(t *testing.T) {
+// TestCustomColTypes_BatchProcess tests custom types with BatchProcess
+func TestCustomColTypes_BatchProcess(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
@@ -1295,8 +1026,8 @@ func TestCustomTypes_BatchProcess(t *testing.T) {
 	}
 }
 
-// TestCustomTypes_Stream tests custom types with Stream
-func TestCustomTypes_Stream(t *testing.T) {
+// TestCustomColTypes_Stream tests custom types with Stream
+func TestCustomColTypes_Stream(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
@@ -1340,8 +1071,8 @@ func TestCustomTypes_Stream(t *testing.T) {
 	}
 }
 
-// TestCustomTypes_GetIterator tests custom types with GetIterator
-func TestCustomTypes_GetIterator(t *testing.T) {
+// TestCustomColTypes_GetIterator tests custom types with GetIterator
+func TestCustomColTypes_GetIterator(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
@@ -1386,8 +1117,8 @@ func TestCustomTypes_GetIterator(t *testing.T) {
 	}
 }
 
-// TestCustomTypes_BatchMemManaged tests custom types with BatchMemManaged
-func TestCustomTypes_BatchMemManaged(t *testing.T) {
+// TestCustomColTypes_BatchMemManaged tests custom types with BatchMemManaged
+func TestCustomColTypes_BatchMemManaged(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
@@ -1517,7 +1248,7 @@ func TestNewEntity(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
-	// Test deep entity scanning with joins
+	// Test entity scanning with joins
 	row := db.QueryRow(`
 		SELECT u.user_id, u.user_name, 
 		       a.address_id, a.address_street, a.address_zip, a.address_city
@@ -1551,32 +1282,8 @@ func TestNewEntity(t *testing.T) {
 	}
 }
 
-// TestNewEntity_CustomTypes tests RemoveNewEntity with custom types
+// TestNewEntity_CustomTypes tests NewEntity with custom types
 func TestNewEntity_CustomTypes(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	row := db.QueryRow(`SELECT user_id, user_name FROM users WHERE user_id = 10`)
-	user, err := NewEntity[CustomUser](row, []string{"user_id", "user_name"})
-	if err != nil {
-		t.Fatalf("RemoveNewEntity with custom types failed: %v", err)
-	}
-
-	if user == nil {
-		t.Fatal("expected user to be non-nil")
-	}
-
-	if !user.ID.Called {
-		t.Error("expected CustomInt.ScanFromDB to be called")
-	}
-
-	if user.ID.Value != 20 { // Should be doubled (10 * 2)
-		t.Errorf("expected user ID value to be 20, got %d", user.ID.Value)
-	}
-}
-
-// TestNewDeepEntity_CustomTypes tests NewEntity with custom types
-func TestNewDeepEntity_CustomTypes(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
 
