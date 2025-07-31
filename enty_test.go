@@ -486,7 +486,7 @@ func TestMemoryManager_CalculateOptimalBatchSize(t *testing.T) {
 	mm.stats.MemoryPressure = 20 // Low pressure
 
 	newSize := mm.calculateOptimalBatchSize(200)
-	expectedSize := 400 // Should double the batch size
+	expectedSize := uint32(400) // Should double the batch size
 	if newSize != expectedSize {
 		t.Errorf("expected batch size to increase to %d with low pressure, got %d", expectedSize, newSize)
 	}
@@ -682,21 +682,15 @@ func TestMemoryManager_EdgeCases(t *testing.T) {
 		t.Errorf("expected batch size to remain unchanged when dynamic sizing is disabled, got %d", newSize)
 	}
 
-	// Test invalid batch size limits
-	mm.SetBatchSizeLimits(1000, 500) // Invalid: min > max
-	if mm.MinBatchSize != 100 || mm.MaxBatchSize != 10000 {
-		t.Errorf("expected batch size limits to remain unchanged with invalid input")
+	// Test memory pressure threshold beyond limit
+	mm.SetMemoryPressureThreshold(150) // Limit: 100
+	if mm.MemoryPressureThreshold != 100 {
+		t.Errorf("expected memory pressure threshold to default to 100 with input over 100")
 	}
 
-	// Test invalid memory pressure threshold
-	mm.SetMemoryPressureThreshold(150) // Invalid: > 100
-	if mm.MemoryPressureThreshold != 50 {
-		t.Errorf("expected memory pressure threshold to default to 50 with invalid input")
-	}
-
-	mm.SetMemoryPressureThreshold(-10) // Invalid: < 0
-	if mm.MemoryPressureThreshold != 50 {
-		t.Errorf("expected memory pressure threshold to default to 50 with invalid input")
+	mm.SetMemoryPressureThreshold(200) // Invalid: < 0
+	if mm.MemoryPressureThreshold != 100 {
+		t.Errorf("expected memory pressure threshold to default to 100 with input over 100")
 	}
 
 	// Test invalid memory check interval

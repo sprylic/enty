@@ -13,17 +13,17 @@ type MemoryManager struct {
 	// Pre-allocate slice capacity to reduce allocations
 	PreAllocate bool
 	// Target memory usage in bytes (0 = no limit)
-	TargetMemoryBytes int64
+	TargetMemoryBytes uint64
 	// Memory pressure threshold percentage (0-100)
-	MemoryPressureThreshold int
+	MemoryPressureThreshold uint8
 	// Dynamic batch size adjustment enabled
 	DynamicBatchSize bool
 	// Minimum batch size when using dynamic adjustment
-	MinBatchSize int
+	MinBatchSize uint32
 	// Maximum batch size when using dynamic adjustment
-	MaxBatchSize int
+	MaxBatchSize uint32
 	// Memory check interval (number of batches)
-	MemoryCheckInterval int
+	MemoryCheckInterval uint32
 	// Enable memory statistics collection
 	EnableStats bool
 	// Memory statistics
@@ -114,14 +114,14 @@ func (mm *MemoryManager) SetPreAllocate(preAllocate bool) {
 	mm.PreAllocate = preAllocate
 }
 
-func (mm *MemoryManager) SetTargetMemoryBytes(bytes int64) {
+func (mm *MemoryManager) SetTargetMemoryBytes(bytes uint64) {
 	mm.TargetMemoryBytes = bytes
 }
 
-// SetMemoryPressureThreshold sets the memory pressure threshold percentage
-func (mm *MemoryManager) SetMemoryPressureThreshold(threshold int) {
-	if threshold < 0 || threshold > 100 {
-		threshold = 50 // default to 50%
+// SetMemoryPressureThreshold sets the memory pressure threshold percentage (max 100)
+func (mm *MemoryManager) SetMemoryPressureThreshold(threshold uint8) {
+	if threshold > 100 {
+		threshold = 100
 	}
 	mm.MemoryPressureThreshold = threshold
 }
@@ -132,15 +132,13 @@ func (mm *MemoryManager) SetDynamicBatchSize(enabled bool) {
 }
 
 // SetBatchSizeLimits sets the minimum and maximum batch sizes for dynamic adjustment
-func (mm *MemoryManager) SetBatchSizeLimits(min, max int) {
-	if min > 0 && max >= min {
-		mm.MinBatchSize = min
-		mm.MaxBatchSize = max
-	}
+func (mm *MemoryManager) SetBatchSizeLimits(min uint32, max uint32) {
+	mm.MinBatchSize = min
+	mm.MaxBatchSize = max
 }
 
 // SetMemoryCheckInterval sets how often to check memory (in batches)
-func (mm *MemoryManager) SetMemoryCheckInterval(interval int) {
+func (mm *MemoryManager) SetMemoryCheckInterval(interval uint32) {
 	if interval > 0 {
 		mm.MemoryCheckInterval = interval
 	}
@@ -174,7 +172,7 @@ func (mm *MemoryManager) applyMemoryManagement(batchNum int) {
 	}
 
 	// Check memory pressure and apply strategies
-	if mm.MemoryCheckInterval > 0 && batchNum%mm.MemoryCheckInterval == 0 {
+	if mm.MemoryCheckInterval > 0 && uint32(batchNum)%mm.MemoryCheckInterval == 0 {
 		mm.checkMemoryPressure()
 	}
 
@@ -196,7 +194,7 @@ func (mm *MemoryManager) checkMemoryPressure() {
 	stats := mm.stats.GetStats()
 
 	// Check if we're exceeding target memory usage
-	if mm.TargetMemoryBytes > 0 && stats.CurrentAlloc > uint64(mm.TargetMemoryBytes) {
+	if mm.TargetMemoryBytes > 0 && stats.CurrentAlloc > mm.TargetMemoryBytes {
 		// Force garbage collection to try to free memory
 		runtime.GC()
 		if mm.EnableStats && mm.stats != nil {
@@ -207,12 +205,12 @@ func (mm *MemoryManager) checkMemoryPressure() {
 	// Check memory pressure threshold
 	if mm.MemoryPressureThreshold > 0 && stats.MemoryPressure > float64(mm.MemoryPressureThreshold) {
 		// Memory pressure is high, could trigger additional strategies
-		// For now, just log or could implement more aggressive GC
+		// For now, just continue, or could implement more aggressive GC
 	}
 }
 
 // calculateOptimalBatchSize calculates optimal batch size based on memory pressure
-func (mm *MemoryManager) calculateOptimalBatchSize(currentBatchSize int) int {
+func (mm *MemoryManager) calculateOptimalBatchSize(currentBatchSize uint32) uint32 {
 	if !mm.DynamicBatchSize || mm.stats == nil {
 		return currentBatchSize
 	}

@@ -197,7 +197,7 @@ func (c *Collection[T]) GetIterator() (*RowIter[T], error) {
 }
 
 // BatchProcess processes rows in batches using the provided processor function.
-func (c *Collection[T]) BatchProcess(ctx context.Context, batchSize int, processor func([]T) error) error {
+func (c *Collection[T]) BatchProcess(ctx context.Context, batchSize uint32, processor func([]T) error) error {
 	if c.err != nil {
 		return c.err
 	}
@@ -206,7 +206,7 @@ func (c *Collection[T]) BatchProcess(ctx context.Context, batchSize int, process
 }
 
 // BatchMemManaged processes rows in batches with memory management.
-func (c *Collection[T]) BatchMemManaged(ctx context.Context, batchSize int, processor func([]T) error, mm *MemoryManager) error {
+func (c *Collection[T]) BatchMemManaged(ctx context.Context, batchSize uint32, processor func([]T) error, mm *MemoryManager) error {
 	if c.err != nil {
 		return c.err
 	}
@@ -332,7 +332,7 @@ func (c *Collection[T]) scanRow(ctx context.Context, t *T, columns []string) err
 }
 
 // batchProcessWithMemory handles batch processing with optional memory management
-func (c *Collection[T]) batchProcessWithMemory(ctx context.Context, batchSize int, processor func([]T) error, mm *MemoryManager) error {
+func (c *Collection[T]) batchProcessWithMemory(ctx context.Context, batchSize uint32, processor func([]T) error, mm *MemoryManager) error {
 	if c.rows == nil {
 		return errors.New("rows is nil")
 	}
@@ -367,7 +367,7 @@ func (c *Collection[T]) batchProcessWithMemory(ctx context.Context, batchSize in
 		batch = append(batch, t)
 
 		// Process batch when it reaches the specified size
-		if len(batch) >= currentBatchSize {
+		if uint32(len(batch)) >= currentBatchSize {
 			if err := processor(batch); err != nil {
 				return err
 			}
@@ -390,7 +390,7 @@ func (c *Collection[T]) batchProcessWithMemory(ctx context.Context, batchSize in
 					if newBatchSize != currentBatchSize {
 						currentBatchSize = newBatchSize
 						// Reallocate batch slice with new capacity if needed
-						if cap(batch) != currentBatchSize {
+						if uint32(cap(batch)) != currentBatchSize {
 							batch = make([]T, 0, currentBatchSize)
 						}
 					}
