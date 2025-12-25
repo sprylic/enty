@@ -79,7 +79,7 @@ type User struct {
 
 The API provides a fluent interface for all processing modes:
 
-### Basic Usage
+### Single Row
 
 ```go
 // Get a single User
@@ -91,75 +91,31 @@ user, err := enty.NewEntity[User](ctx, row, columns)
 ec := enty.NewCollection[User](rows)
 ```
 
-### Processing Methods
-
+### Collection
 ```go
-ctx := context.Background()
-
 // Get all results as a slice
+ec := enty.NewCollection[User](rows)
+ctx := context.Background()
 users, err := ec.GetCollection(ctx)
+```
 
+### Iterator
+```go
 // Get an iterator for row-by-row processing
+ec := enty.NewCollection[User](rows)
+ctx := context.Background()
 iter, err := ec.GetIterator(ctx)
 for iter.Next() {
     user := iter.Value()
     // Process user
 }
-
-// Process in batches
-err := ec.BatchProcess(ctx, 1000, func(batch []User) error {
-    // Process batch
-    return nil
-})
-
-// Process one at a time
-err := ec.Stream(ctx, func(user User) error {
-    // Process user
-    return nil
-})
-
-// Stream to channels for concurrent processing
-resultChan, errorChan := ec.StreamToChannel(ctx, 100)
-for user := range resultChan {
-    // Process user
-}
 ```
-
-### Method Chaining
-
-```go
-// Configure with debug info and memory management
-mm := enty.NewMemoryManager()
-mm.ForceGC = true
-mm.PreAllocate = true
-mm.TargetMemoryBytes = 100 * 1024 * 1024 // 100MB
-
-ec := enty.NewCollection[User](rows).
-    WithDebug().
-    WithMemoryManagement(mm)
-
-// Process with configuration
-ctx := context.Background()
-err := ec.BatchProcess(ctx, 1000, func(batch []User) error {
-    // Process batch
-    return nil
-})
-
-// Get debug info after processing
-debug := ec.GetDebugInfo()
-if debug != nil {
-    fmt.Printf("Unmapped columns: %v\n", debug.UnmappedColumns)
-}
-```
-
-## Large Dataset Processing
-
-For processing millions of rows efficiently:
 
 ### Batch Processing
 ```go
+ec := enty.NewCollection[User](rows)
 ctx := context.Background()
-err := enty.NewCollection[User](rows).BatchProcess(ctx, 1000, func(batch []User) error {
+err := ec.BatchProcess(ctx, 1000, func(batch []User) error {
     // Process batch of 1000 users
     for _, user := range batch {
         // Process user
@@ -168,19 +124,21 @@ err := enty.NewCollection[User](rows).BatchProcess(ctx, 1000, func(batch []User)
 })
 ```
 
-### Streaming
+#### Streaming
 ```go
+ec := enty.NewCollection[User](rows)
 ctx := context.Background()
-err := enty.NewCollection[User](rows).Stream(ctx, func(user User) error {
+err := ec.Stream(ctx, func(user User) error {
     // Process single user
     return nil
 })
 ```
 
-### Channel Streaming
+#### Channel Streaming
 ```go
+ec := enty.NewCollection[User](rows)
 ctx := context.Background()
-resultChan, errorChan := enty.NewCollection[User](rows).StreamToChannel(ctx, 100)
+resultChan, errorChan := ec.StreamToChannel(ctx, 100)
 
 // Start worker goroutines
 for i := 0; i < 4; i++ {
@@ -234,7 +192,7 @@ func (ct *CustomType) Scan(src interface{}) error {
 }
 ```
 
-### Memory Management API Design
+### Memory Management
 
 The library provides two approaches for batch processing:
 
@@ -264,7 +222,7 @@ err := ec.BatchMemManaged(ctx, 1000, func(batch []User) error {
 }, mm)
 ```
 
-##### Memory Management
+##### Memory Manager
 ```go
 // Configure advanced memory management for large datasets
 mm := enty.NewMemoryManager()
