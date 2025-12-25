@@ -1,6 +1,6 @@
 # Sprylic - Enty
 
-[![go.yml](https://github.com/sprylic/enty-dev/actions/workflows/go.yml/badge.svg)](https://github.com/sprylic/enty-dev/actions/workflows/go.yml)
+[![CI](https://github.com/sprylic/enty/actions/workflows/go.yml/badge.svg)](https://github.com/sprylic/enty/actions/workflows/go.yml)
 
 A Go library for mapping SQL query results to structs.
 
