@@ -7,117 +7,25 @@ import (
 	"sync"
 )
 
-// ScanFromDB is the interface for custom field types to unmarshal from a DB value.
-type ScanFromDB interface {
-	ScanFromDB(interface{}) error
-}
-
 // fieldMapCache caches field index paths for the struct type and columns.
 var fieldMapCache sync.Map // map[string][][]int
 var dummy interface{}      // single dummy for unmatched columns
 
-// applyNestedCustomTypes applies ScanFromDB to custom types in nested structs.
-func applyNestedCustomTypes(val reflect.Value, columns []string, scanVals []interface{}) {
-	if val.Kind() == reflect.Ptr {
-		val = val.Elem()
-	}
-	t := val.Type()
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-		fieldVal := val.Field(i)
-		if !fieldVal.CanAddr() {
-			continue
-		}
-		joinTag := field.Tag.Get("join")
-		if joinTag != "" {
-			// Initialize nested struct if needed
-			if fieldVal.Kind() == reflect.Ptr {
-				if fieldVal.IsNil() {
-					fieldVal.Set(reflect.New(field.Type.Elem()))
-				}
-				fieldVal = fieldVal.Elem()
-			} else if fieldVal.IsZero() {
-				fieldVal.Set(reflect.New(field.Type).Elem())
-			}
-			// Apply custom types in this nested struct
-			applyNestedCustomTypesForStruct(fieldVal, columns, scanVals, joinTag)
-		}
-	}
-}
-
-// applyNestedCustomTypesForStruct applies ScanFromDB to custom types in a specific nested struct.
-func applyNestedCustomTypesForStruct(val reflect.Value, columns []string, scanVals []interface{}, prefix string) {
-	if val.Kind() == reflect.Ptr {
-		val = val.Elem()
-	}
-	t := val.Type()
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-		fieldVal := val.Field(i)
-		if !fieldVal.CanAddr() {
-			continue
-		}
-		// Check for recursive nested deep structs
-		deepTag := field.Tag.Get("enty")
-		if deepTag == "deep" {
-			if fieldVal.Kind() == reflect.Ptr {
-				if fieldVal.IsNil() {
-					fieldVal.Set(reflect.New(field.Type.Elem()))
-				}
-				fieldVal = fieldVal.Elem()
-			} else if fieldVal.IsZero() {
-				fieldVal.Set(reflect.New(field.Type).Elem())
-			}
-			applyNestedCustomTypesForStruct(fieldVal, columns, scanVals, prefix)
-			continue
-		}
-		// Check if this field implements ScanFromDB
-		iface := fieldVal.Addr().Interface()
-		custom, ok := iface.(ScanFromDB)
-		if !ok {
-			continue
-		}
-		aliasTag := field.Tag.Get("alias")
-		dbTag := field.Tag.Get("db")
-		var colName string
-		if aliasTag != "" {
-			colName = prefix + aliasTag
-		} else if dbTag != "" {
-			colName = prefix + dbTag
-		} else {
-			colName = prefix + field.Name
-		}
-		// Find column index
-		colIdx := -1
-		for j, col := range columns {
-			if col == colName {
-				colIdx = j
-				break
-			}
-		}
-		if colIdx == -1 {
-			continue
-		}
-		// Apply ScanFromDB with the scanned value
-		custom.ScanFromDB(derefPtr(scanVals[colIdx]))
-	}
-}
-
 // mapFields maps database columns to struct fields and returns pointers to those fields for scanning.
-// It also returns post-scan hooks for ScanFromDB fields.
-func mapFields(ctx context.Context, structVal reflect.Value, columns []string) ([]interface{}, []func(), error) {
+// sql.Scanner types are handled automatically by the database driver during rows.Scan().
+func mapFields(ctx context.Context, structVal reflect.Value, columns []string) ([]interface{}, error) {
 	// Check for context cancellation
 	if err := checkContextCancellation(ctx); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	// Get cached field index paths
 	indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, columns)
 
-	// Build pointers and post-scan hooks
-	ptrs, postScanHooks, _ := buildFieldPointers(structVal, columns, indexPaths, fieldIndexMap)
+	// Build pointers (sql.Scanner types handled automatically by driver)
+	ptrs, _ := buildFieldPointers(structVal, columns, indexPaths, fieldIndexMap)
 
-	return ptrs, postScanHooks, nil
+	return ptrs, nil
 }
 
 // analyzeFieldMapping analyzes the field mapping to identify unmapped columns and unused fields.
@@ -175,33 +83,23 @@ func buildIndexPaths(columns []string, fieldIndexMap map[string][]int) [][]int {
 	return indexPaths
 }
 
-// buildFieldPointers creates pointers to struct fields and post-scan hooks for ScanFromDB fields.
-func buildFieldPointers(structVal reflect.Value, columns []string, indexPaths [][]int, fieldIndexMap map[string][]int) ([]interface{}, []func(), map[string]bool) {
+// buildFieldPointers creates pointers to struct fields for scanning.
+// sql.Scanner types are handled automatically by the database driver during rows.Scan().
+func buildFieldPointers(structVal reflect.Value, columns []string, indexPaths [][]int, fieldIndexMap map[string][]int) ([]interface{}, map[string]bool) {
 	ptrs := make([]interface{}, len(columns))
 	usedFields := make(map[string]bool)
-	var postScanHooks []func()
 
 	for i, path := range indexPaths {
 		if path != nil {
 			fieldPtr := getFieldAddr(structVal, path)
-			if implementsScanFromDB(fieldPtr) {
-				tmp := new(interface{})
-				ptrs[i] = tmp
-				postScanHooks = append(postScanHooks, func(fieldPtr interface{}, tmp *interface{}) func() {
-					return func() {
-						fieldPtr.(ScanFromDB).ScanFromDB(*tmp)
-					}
-				}(fieldPtr, tmp))
-			} else {
-				ptrs[i] = fieldPtr
-			}
+			ptrs[i] = fieldPtr // sql.Scanner will be called automatically by driver
 			markFieldAsUsed(fieldIndexMap, path, usedFields)
 		} else {
 			ptrs[i] = &dummy
 		}
 	}
 
-	return ptrs, postScanHooks, usedFields
+	return ptrs, usedFields
 }
 
 // markFieldAsUsed marks a field as used in the usedFields map.
@@ -233,20 +131,6 @@ func identifyUnusedFields(structVal reflect.Value, fieldIndexMap map[string][]in
 		}
 	}
 	return unused
-}
-
-// implementsScanFromDB returns true if the value implements ScanFromDB.
-func implementsScanFromDB(ptr interface{}) bool {
-	_, ok := ptr.(ScanFromDB)
-	return ok
-}
-
-// derefPtr dereferences a pointer if needed.
-func derefPtr(v interface{}) interface{} {
-	if rv, ok := v.(*interface{}); ok {
-		return *rv
-	}
-	return v
 }
 
 // getFieldAddr returns the address of the field in val at the given index path.

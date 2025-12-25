@@ -18,14 +18,14 @@ type Address struct {
 	ID     sql.NullInt64 `db:"address_id"`
 	Street string        `db:"address_street"`
 	Zip    string        `db:"address_zip"`
-	City   string        `db:"address_City"`
-	State  State         `enty:"join"`
+	City   string        `db:"address_city"`
+	State  `enty:"join"`
 }
 
 type User struct {
 	ID      sql.NullInt64 `db:"user_id"`
 	Name    string        `db:"user_name"`
-	Address Address       `enty:"join"`
+	Address `enty:"join"`
 }
 
 type CustomInt struct {
@@ -33,13 +33,13 @@ type CustomInt struct {
 	Called bool
 }
 
-func (c *CustomInt) ScanFromDB(val interface{}) error {
+func (c *CustomInt) Scan(src interface{}) error {
 	c.Called = true
-	if v, ok := val.(int64); ok {
+	if v, ok := src.(int64); ok {
 		c.Value = v * 2 // for test, double the value
 		return nil
 	}
-	return fmt.Errorf("not int64: %T", val)
+	return fmt.Errorf("not int64: %T", src)
 }
 
 type CustomUser struct {
@@ -135,7 +135,8 @@ func TestCollection_GetIterator(t *testing.T) {
 	}
 
 	ec := NewCollection[User](rows)
-	iter, err := ec.GetIterator()
+	ctx := context.Background()
+	iter, err := ec.GetIterator(ctx)
 	if err != nil {
 		t.Fatalf("GetIterator failed: %v", err)
 	}
@@ -906,7 +907,8 @@ func BenchmarkNewCollection_GetIterator(b *testing.B) {
 		}
 
 		ec := NewCollection[User](rows)
-		iter, err := ec.GetIterator()
+		ctx := context.Background()
+		iter, err := ec.GetIterator(ctx)
 		if err != nil {
 			b.Fatalf("get iterator failed: %v", err)
 		}
@@ -957,10 +959,10 @@ func TestCustomColTypes_GetCollection(t *testing.T) {
 	// Verify custom types in nested structs are properly processed
 	for _, user := range users {
 		if !user.ID.Called {
-			t.Errorf("CustomInt.ScanFromDB was not called for user ID %s", user.Name)
+			t.Errorf("CustomInt.Scan was not called for user ID %s", user.Name)
 		}
 		if !user.Address.ID.Called {
-			t.Errorf("CustomInt.ScanFromDB was not called for address ID of user %s", user.Name)
+			t.Errorf("CustomInt.Scan was not called for address ID of user %s", user.Name)
 		}
 
 		// Verify the doubling behavior
@@ -1081,7 +1083,8 @@ func TestCustomColTypes_GetIterator(t *testing.T) {
 	}
 
 	ec := NewCollection[CustomUser](rows)
-	iter, err := ec.GetIterator()
+	ctx := context.Background()
+	iter, err := ec.GetIterator(ctx)
 	if err != nil {
 		t.Fatalf("GetIterator failed: %v", err)
 	}
@@ -1250,7 +1253,8 @@ func TestNewEntity(t *testing.T) {
 		JOIN addresses a ON u.address_id = a.address_id
 		WHERE u.user_id = 10
 	`)
-	user, err := NewEntity[User](row, []string{"user_id", "user_name", "address_id", "address_street", "address_zip", "address_City"})
+	ctx := context.Background()
+	user, err := NewEntity[User](ctx, row, []string{"user_id", "user_name", "address_id", "address_street", "address_zip", "address_City"})
 	if err != nil {
 		t.Fatalf("NewEntity failed: %v", err)
 	}
@@ -1288,7 +1292,8 @@ func TestNewEntity_CustomTypes(t *testing.T) {
 		JOIN addresses a ON u.address_id = a.address_id
 		WHERE u.user_id = 10
 	`)
-	user, err := NewEntity[CustomUserWithNested](row, []string{"user_id", "user_name", "address_id", "address_street"})
+	ctx := context.Background()
+	user, err := NewEntity[CustomUserWithNested](ctx, row, []string{"user_id", "user_name", "address_id", "address_street"})
 	if err != nil {
 		t.Fatalf("NewEntity with custom types failed: %v", err)
 	}
@@ -1298,11 +1303,11 @@ func TestNewEntity_CustomTypes(t *testing.T) {
 	}
 
 	if !user.ID.Called {
-		t.Error("expected CustomInt.ScanFromDB to be called for user ID")
+		t.Error("expected CustomInt.Scan to be called for user ID")
 	}
 
 	if !user.Address.ID.Called {
-		t.Error("expected CustomInt.ScanFromDB to be called for address ID")
+		t.Error("expected CustomInt.Scan to be called for address ID")
 	}
 
 	if user.ID.Value != 20 { // Should be doubled (10 * 2)

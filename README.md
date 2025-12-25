@@ -1,12 +1,11 @@
-# Enty
+# Sprylic - Enty
 
 [![go.yml](https://github.com/sprylic/enty-dev/actions/workflows/go.yml/badge.svg)](https://github.com/sprylic/enty-dev/actions/workflows/go.yml)
 
 A Go library for mapping SQL query results to structs.
 
 ## Features
-- Map `*sql.Rows` to struct using unified Collection API
-- Support for nested structs (e.g., joined tables) via `NewCollection` using the `enty:"join"` tag
+- Support for nested structs (e.g., joined tables) using the `enty:"join"` tag
 - Uses struct tags (`db:"column_name"`, `enty:"join"`, and `alias:"alias"`) for flexible mapping
 - Batch processing for large datasets (millions of rows)
 - Streaming capabilities for memory-efficient processing
@@ -45,43 +44,34 @@ users, err := enty.NewCollection[User](rows).GetCollection(ctx)
 Maps database columns to struct fields:
 ```go
 type User struct {
-    ID   int    `db:"user_id"`    // Maps to column "user_id"
+    ID   int64  `db:"user_id"`    // Maps to column "user_id"
     Name string `db:"user_name"`  // Maps to column "user_name"
 }
 ```
 
-### `enty:"deep"` tag
-Marks a struct field for nested mapping in deep mode:
+### `enty:"join"` tag
+Marks a struct field for nested mapping:
 ```go
 type User struct {
-    ID      int     `db:"user_id"`
-    Name    string  `db:"user_name"`
-    Address Address `enty:"deep"`  // Will be populated in deep mode
+    ID         int64  `db:"user_id"`
+    Name       string `db:"user_name"`
+	AddressId  int64  `db:"address_id"`
+    Address           `enty:"join"`  // Will be populated
+}
+
+type Address struct {
+    ID     int64  `db:"id" alias:"address_id"`      // Uses column "address_id"
+    Street string `db:"address_street"`     // Uses column "address_street"
+    City   string `db:"address_city"`       // Uses column "address_city"
 }
 ```
 
 ### `alias` tag
-Overrides the column name for a struct field (alternative to `db`):
+Overrides the column name for a struct field:
 ```go
 type User struct {
-    ID   int    `db:"id" alias:"user_id"`   // Uses column "user_id"
+    ID   int64  `db:"id" alias:"user_id"`   // Uses column "user_id"
     Name string `db:"user_name"`    // Uses column "user_name"
-}
-```
-
-### Nested Struct Example
-For nested structs, use the `enty:"deep"` tag to mark the field, and use `db` or `alias` to specify the column names:
-```go
-type Address struct {
-    ID     int    `db:"id" alias:"address_id"`      // Uses column "address_id"
-    Street string `db:"address_street"`     // Uses column "address_street"
-    City   string `db:"address_city"`       // Uses column "address_city"
-}
-
-type User struct {
-    ID      int     `db:"user_id"`
-    Name    string  `db:"user_name"`
-    Address Address `enty:"deep"`      // Will be populated in deep mode
 }
 ```
 
@@ -93,8 +83,9 @@ The API provides a fluent interface for all processing modes:
 
 ```go
 // Get a single User
+ctx := context.Background()
 columns := []string{"user_id", "user_name", "address_street"}
-user, err := enty.NewEntity[User](row, columns)
+user, err := enty.NewEntity[User](ctx, row, columns)
 
 // Get a slice of User
 ec := enty.NewCollection[User](rows)
@@ -109,8 +100,8 @@ ctx := context.Background()
 users, err := ec.GetCollection(ctx)
 
 // Get an iterator for row-by-row processing
-iter, err := ec.GetIterator()
-for iter.Next(ctx) {
+iter, err := ec.GetIterator(ctx)
+for iter.Next() {
     user := iter.Value()
     // Process user
 }
@@ -230,46 +221,16 @@ if debug != nil {
 
 ## Advanced Features
 
-### Custom Type Support
-Implement `ScanFromDB` interface for custom types:
+### sql.Scanner Usage
+Types implementing `sql.Scanner` will call Scan during mapping.
 ```go
 type CustomType struct {
     Value string
 }
 
-func (ct *CustomType) ScanFromDB(value interface{}) error {
-    // Custom unmarshaling logic
+func (ct *CustomType) Scan(src interface{}) error {
+    // Custom scan logic
     return nil
-}
-```
-
-### Memory Management
-```go
-// Configure advanced memory management for large datasets
-mm := enty.NewMemoryManager()
-mm.SetForceGC(true)                    // Force garbage collection after each batch
-mm.SetPreAllocate(true)                // Pre-allocate slice capacity
-mm.SetTargetMemoryBytes(100 * 1024 * 1024) // 100MB target
-mm.SetMemoryPressureThreshold(75)      // 75% memory pressure threshold
-mm.SetDynamicBatchSize(true)           // Enable dynamic batch size adjustment
-mm.SetBatchSizeLimits(100, 5000)      // Min/max batch sizes for dynamic adjustment
-mm.SetMemoryCheckInterval(5)           // Check memory every 5 batches
-mm.SetEnableStats(true)                // Enable memory statistics collection
-
-// Use explicit memory-managed batch processing
-ec := enty.NewCollection[User](rows)
-ctx := context.Background()
-err := ec.BatchMemManaged(ctx, 1000, func(batch []User) error {
-    // Process batch
-    return nil
-}, mm)
-
-// Get memory statistics after processing
-if stats := mm.GetStats(); stats != nil {
-    fmt.Printf("Peak memory usage: %d bytes\n", stats.PeakAlloc)
-    fmt.Printf("Memory pressure: %.2f%%\n", stats.MemoryPressure)
-    fmt.Printf("Number of GC cycles: %d\n", stats.NumGC)
-    fmt.Printf("Batch size history: %v\n", stats.BatchSizeHistory)
 }
 ```
 
@@ -303,6 +264,36 @@ err := ec.BatchMemManaged(ctx, 1000, func(batch []User) error {
 }, mm)
 ```
 
+##### Memory Management
+```go
+// Configure advanced memory management for large datasets
+mm := enty.NewMemoryManager()
+mm.SetForceGC(true)                    // Force garbage collection after each batch
+mm.SetPreAllocate(true)                // Pre-allocate slice capacity
+mm.SetTargetMemoryBytes(100 * 1024 * 1024) // 100MB target
+mm.SetMemoryPressureThreshold(75)      // 75% memory pressure threshold
+mm.SetDynamicBatchSize(true)           // Enable dynamic batch size adjustment
+mm.SetBatchSizeLimits(100, 5000)      // Min/max batch sizes for dynamic adjustment
+mm.SetMemoryCheckInterval(5)           // Check memory every 5 batches
+mm.SetEnableStats(true)                // Enable memory statistics collection
+
+// Use explicit memory-managed batch processing
+ec := enty.NewCollection[User](rows)
+ctx := context.Background()
+err := ec.BatchMemManaged(ctx, 1000, func(batch []User) error {
+    // Process batch
+    return nil
+}, mm)
+
+// Get memory statistics after processing
+if stats := mm.GetStats(); stats != nil {
+    fmt.Printf("Peak memory usage: %d bytes\n", stats.PeakAlloc)
+    fmt.Printf("Memory pressure: %.2f%%\n", stats.MemoryPressure)
+    fmt.Printf("Number of GC cycles: %d\n", stats.NumGC)
+    fmt.Printf("Batch size history: %v\n", stats.BatchSizeHistory)
+}
+```
+
 ## Performance Considerations
 
 - **Small datasets (< 1000 rows)**: Use `GetCollection` for simplicity
@@ -315,5 +306,4 @@ err := ec.BatchMemManaged(ctx, 1000, func(batch []User) error {
 
 See the `examples/` directory for comprehensive examples:
 - `large_dataset_processing.go` - Demonstrates batch processing and streaming
-- `context_refactor_example.go` - Shows proper context usage patterns
 - Basic usage examples in the test files

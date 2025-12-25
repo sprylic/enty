@@ -16,20 +16,8 @@ type Collection[T any] struct {
 	debugInfo     *DebugInfo
 }
 
-// NewEntity creates a new entity from a single sql.Row.
-func NewEntity[T any](row *sql.Row, columns []string) (*T, error) {
-	ctx := context.Background()
-	return newEntity[T](ctx, row, columns)
-}
-
-// NewEntityCtx creates a new entity from a single sql.Row
-func NewEntityCtx[T any](ctx context.Context, row *sql.Row, columns []string) (*T, error) {
-	return newEntity[T](ctx, row, columns)
-}
-
-// newEntity creates a new entity from a single sql.Row.
-// It provides the logic for NewEntity and NewEntityCtx
-func newEntity[T any](ctx context.Context, row *sql.Row, columns []string) (*T, error) {
+// NewEntity creates a new entity from a single sql.Row
+func NewEntity[T any](ctx context.Context, row *sql.Row, columns []string) (*T, error) {
 	if row == nil {
 		return nil, errors.New("row is nil")
 	}
@@ -38,29 +26,15 @@ func newEntity[T any](ctx context.Context, row *sql.Row, columns []string) (*T, 
 	structVal := reflect.ValueOf(&t).Elem()
 
 	// Map fields
-	fieldPtrs, postScanHooks, err := mapFields(ctx, structVal, columns)
+	fieldPtrs, err := mapFields(ctx, structVal, columns)
 	if err != nil {
 		return nil, err
 	}
 
-	// Create scan values slice
-	scanVals := make([]interface{}, len(fieldPtrs))
-	for i := range fieldPtrs {
-		scanVals[i] = fieldPtrs[i]
-	}
-
 	// Scan the row
-	if err := row.Scan(scanVals...); err != nil {
+	if err := row.Scan(fieldPtrs...); err != nil {
 		return nil, err
 	}
-
-	// Execute post-scan hooks
-	for _, hook := range postScanHooks {
-		hook()
-	}
-
-	// Handle nested custom types
-	applyNestedCustomTypes(structVal, columns, scanVals)
 
 	return &t, nil
 }
@@ -107,12 +81,12 @@ func (c *Collection[T]) GetCollection(ctx context.Context) ([]T, error) {
 // RowIter provides an iterator for mapping sql.Rows to T using struct tags.
 type RowIter[T any] struct {
 	rows      *sql.Rows
-	deep      bool
 	columns   []string
 	val       T
 	count     int
 	err       error
 	debugInfo *DebugInfo
+	ctx       context.Context
 }
 
 // Next advances the iterator and prepares the next value. Returns false if no more rows or error.
@@ -120,34 +94,39 @@ func (it *RowIter[T]) Next() bool {
 	if it.rows == nil {
 		return false
 	}
+
+	if it.ctx != nil {
+		select {
+		case <-it.ctx.Done():
+			it.err = it.ctx.Err()
+			return false
+		default:
+		}
+	}
+
 	if !it.rows.Next() {
 		return false
 	}
 
 	var t T
 	structVal := reflect.ValueOf(&t).Elem()
-	ctx := context.Background()
-	fieldPtrs, postScanHooks, err := mapFields(ctx, structVal, it.columns)
+	fieldPtrs, err := mapFields(it.ctx, structVal, it.columns)
 	if err != nil {
 		it.err = err
 		return false
 	}
 
+	// Scan directly - sql.Scanner types handled automatically
 	if err := it.rows.Scan(fieldPtrs...); err != nil {
 		it.err = err
 		return false
-	}
-
-	// Execute post-scan hooks for custom types
-	for _, hook := range postScanHooks {
-		hook()
 	}
 
 	// Update debug info on first row
 	if it.debugInfo != nil {
 		// Get field mapping analysis for debug info
 		indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, it.columns)
-		_, _, usedFields := buildFieldPointers(structVal, it.columns, indexPaths, fieldIndexMap)
+		_, usedFields := buildFieldPointers(structVal, it.columns, indexPaths, fieldIndexMap)
 		unmapped, unused := analyzeFieldMapping(structVal, it.columns, indexPaths, fieldIndexMap, usedFields)
 		it.debugInfo.UnmappedColumns = unmapped
 		it.debugInfo.UnusedStructTags = unused
@@ -179,7 +158,7 @@ func (it *RowIter[T]) Err() error {
 }
 
 // GetIterator returns a RowIter for iterating over rows one at a time.
-func (c *Collection[T]) GetIterator() (*RowIter[T], error) {
+func (c *Collection[T]) GetIterator(ctx context.Context) (*RowIter[T], error) {
 	if c.err != nil {
 		return nil, c.err
 	}
@@ -193,7 +172,7 @@ func (c *Collection[T]) GetIterator() (*RowIter[T], error) {
 		return nil, err
 	}
 
-	return &RowIter[T]{rows: c.rows, columns: columns, debugInfo: c.debugInfo}, nil
+	return &RowIter[T]{rows: c.rows, columns: columns, debugInfo: c.debugInfo, ctx: ctx}, nil
 }
 
 // BatchProcess processes rows in batches using the provided processor function.
@@ -294,34 +273,21 @@ func (c *Collection[T]) processRows(ctx context.Context, processor func(T) error
 // scanRow handles the scanning of a single row with all the necessary setup
 func (c *Collection[T]) scanRow(ctx context.Context, t *T, columns []string) error {
 	structVal := reflect.ValueOf(t).Elem()
-	fieldPtrs, postScanHooks, err := mapFields(ctx, structVal, columns)
+	fieldPtrs, err := mapFields(ctx, structVal, columns)
 	if err != nil {
 		return err
 	}
 
-	// Create scan values slice
-	scanVals := make([]interface{}, len(fieldPtrs))
-	for i := range fieldPtrs {
-		scanVals[i] = fieldPtrs[i]
-	}
-
-	if err := c.rows.Scan(scanVals...); err != nil {
+	// Scan directly - sql.Scanner types handled automatically
+	if err := c.rows.Scan(fieldPtrs...); err != nil {
 		return err
 	}
-
-	// Execute post-scan hooks
-	for _, hook := range postScanHooks {
-		hook()
-	}
-
-	// Handle nested custom types
-	applyNestedCustomTypes(structVal, columns, scanVals)
 
 	// Update debug info
 	if c.debugInfo != nil {
 		// Get field mapping analysis for debug info
 		indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, columns)
-		_, _, usedFields := buildFieldPointers(structVal, columns, indexPaths, fieldIndexMap)
+		_, usedFields := buildFieldPointers(structVal, columns, indexPaths, fieldIndexMap)
 		unmapped, unused := analyzeFieldMapping(structVal, columns, indexPaths, fieldIndexMap, usedFields)
 		c.debugInfo.UnmappedColumns = unmapped
 		c.debugInfo.UnusedStructTags = unused
