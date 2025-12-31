@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 )
 
@@ -70,14 +71,33 @@ func getCachedFieldIndexPaths(structVal reflect.Value, columns []string) ([][]in
 	return indexPaths, fieldIndexMap
 }
 
+// normalizeColumnName strips table prefixes from column names.
+func normalizeColumnName(col string) string {
+	if dotPos := strings.LastIndex(col, "."); dotPos != -1 {
+		return col[dotPos+1:]
+	}
+	return col
+}
+
 // buildIndexPaths creates index paths for each column based on the field index map.
 func buildIndexPaths(columns []string, fieldIndexMap map[string][]int) [][]int {
 	indexPaths := make([][]int, len(columns))
 	for i, col := range columns {
+		// First try exact match
 		if path, ok := fieldIndexMap[col]; ok {
 			indexPaths[i] = path
 		} else {
-			indexPaths[i] = nil
+			// If exact match fails and column contains a dot, try normalized match
+			normalized := normalizeColumnName(col)
+			if normalized != col {
+				if path, ok := fieldIndexMap[normalized]; ok {
+					indexPaths[i] = path
+				} else {
+					indexPaths[i] = nil
+				}
+			} else {
+				indexPaths[i] = nil
+			}
 		}
 	}
 	return indexPaths

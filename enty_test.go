@@ -1254,7 +1254,7 @@ func TestNewEntity(t *testing.T) {
 		WHERE u.user_id = 10
 	`)
 	ctx := context.Background()
-	user, err := NewEntity[User](ctx, row, []string{"user_id", "user_name", "address_id", "address_street", "address_zip", "address_City"})
+	user, err := NewEntity[User](ctx, row, []string{"users.user_id", "user_name", "address_id", "addresses.address_street", "address_zip", "address_City"})
 	if err != nil {
 		t.Fatalf("NewEntity failed: %v", err)
 	}
