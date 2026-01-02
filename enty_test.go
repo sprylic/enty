@@ -23,9 +23,10 @@ type Address struct {
 }
 
 type User struct {
-	ID      sql.NullInt64 `db:"user_id"`
-	Name    string        `db:"user_name"`
-	Address `enty:"join"`
+	ID        sql.NullInt64 `db:"user_id"`
+	Name      string        `db:"user_name"`
+	AddressID sql.NullInt64 `db:"address_id"`
+	Address   `enty:"join"`
 }
 
 type CustomInt struct {
@@ -110,11 +111,14 @@ func TestNewCollection_GetCollection(t *testing.T) {
 
 	// Verify nested structs are properly populated
 	for _, user := range users {
-		if user.Address.ID.Int64 == 0 {
+		if user.AddressID.Int64 == 0 {
 			t.Errorf("user %d has no address ID", user.ID.Int64)
 		}
+		if user.Address.ID.Int64 == 0 {
+			t.Errorf("user address %d has no address ID", user.ID.Int64)
+		}
 		if user.Address.Street == "" {
-			t.Errorf("user %d has no address street", user.ID.Int64)
+			t.Errorf("user address %d has no address street", user.ID.Int64)
 		}
 	}
 }

@@ -36,6 +36,10 @@ func NewEntity[T any](ctx context.Context, row *sql.Row, columns []string) (*T, 
 		return nil, err
 	}
 
+	indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, columns)
+	_, _, columnToFields := buildFieldPointers(structVal, columns, indexPaths, fieldIndexMap)
+	copyColumnValues(columnToFields)
+
 	return &t, nil
 }
 
@@ -126,17 +130,17 @@ func (it *RowIter[T]) Next() bool {
 		return false
 	}
 
+	indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, it.columns)
+	_, usedFields, columnToFields := buildFieldPointers(structVal, it.columns, indexPaths, fieldIndexMap)
+	copyColumnValues(columnToFields)
+
 	// Update debug info on first row
 	if it.debugInfo != nil {
 		// Get field mapping analysis for debug info
-		indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, it.columns)
-		_, usedFields := buildFieldPointers(structVal, it.columns, indexPaths, fieldIndexMap)
 		unmapped, unused := analyzeFieldMapping(structVal, it.columns, indexPaths, fieldIndexMap, usedFields)
 		it.debugInfo.UnmappedColumns = unmapped
 		it.debugInfo.UnusedStructTags = unused
 		it.debugInfo.StructType = structVal.Type().String()
-		it.debugInfo.FieldIndexMap = fieldIndexMap
-		it.debugInfo.IndexPaths = indexPaths
 	}
 
 	it.val = t
@@ -291,16 +295,16 @@ func (c *Collection[T]) scanRow(ctx context.Context, t *T, columns []string) err
 		return err
 	}
 
+	indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, columns)
+	_, usedFields, columnToFields := buildFieldPointers(structVal, columns, indexPaths, fieldIndexMap)
+	copyColumnValues(columnToFields)
+
 	// Update debug info
 	if c.debugInfo != nil {
-		indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, columns)
-		_, usedFields := buildFieldPointers(structVal, columns, indexPaths, fieldIndexMap)
 		unmapped, unused := analyzeFieldMapping(structVal, columns, indexPaths, fieldIndexMap, usedFields)
 		c.debugInfo.UnmappedColumns = unmapped
 		c.debugInfo.UnusedStructTags = unused
 		c.debugInfo.StructType = structVal.Type().String()
-		c.debugInfo.FieldIndexMap = fieldIndexMap
-		c.debugInfo.IndexPaths = indexPaths
 	}
 
 	return nil
