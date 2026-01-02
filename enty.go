@@ -78,6 +78,10 @@ func (c *Collection[T]) GetCollection(ctx context.Context) ([]T, error) {
 	return results, c.processRows(ctx, processor)
 }
 
+func (c *Collection[T]) Columns() []string {
+	return c.columns
+}
+
 // RowIter provides an iterator for mapping sql.Rows to T using struct tags.
 type RowIter[T any] struct {
 	rows      *sql.Rows
@@ -131,6 +135,8 @@ func (it *RowIter[T]) Next() bool {
 		it.debugInfo.UnmappedColumns = unmapped
 		it.debugInfo.UnusedStructTags = unused
 		it.debugInfo.StructType = structVal.Type().String()
+		it.debugInfo.FieldIndexMap = fieldIndexMap
+		it.debugInfo.IndexPaths = indexPaths
 	}
 
 	it.val = t
@@ -250,6 +256,8 @@ func (c *Collection[T]) processRows(ctx context.Context, processor func(T) error
 		return err
 	}
 
+	c.columns = columns
+
 	for c.rows.Next() {
 		// Check for context cancellation
 		select {
@@ -285,13 +293,14 @@ func (c *Collection[T]) scanRow(ctx context.Context, t *T, columns []string) err
 
 	// Update debug info
 	if c.debugInfo != nil {
-		// Get field mapping analysis for debug info
 		indexPaths, fieldIndexMap := getCachedFieldIndexPaths(structVal, columns)
 		_, usedFields := buildFieldPointers(structVal, columns, indexPaths, fieldIndexMap)
 		unmapped, unused := analyzeFieldMapping(structVal, columns, indexPaths, fieldIndexMap, usedFields)
 		c.debugInfo.UnmappedColumns = unmapped
 		c.debugInfo.UnusedStructTags = unused
 		c.debugInfo.StructType = structVal.Type().String()
+		c.debugInfo.FieldIndexMap = fieldIndexMap
+		c.debugInfo.IndexPaths = indexPaths
 	}
 
 	return nil
